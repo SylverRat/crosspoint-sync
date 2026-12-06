@@ -6,7 +6,7 @@ import { secretsEnabled } from './crypto/secrets.js';
 import { loadSessionSecret } from './auth/session.js';
 import { backfillMasterAccounts } from './routes/auth.js';
 import { startQueueWorker } from './connectors/runner.js';
-import { pollMatched, pollSpotify, startFanInWorker } from './connectors/fanin.js';
+import { pollActiveMatches, pollMatched, pollSpotify, startFanInWorker } from './connectors/fanin.js';
 import { autoPause } from './models/pause.js';
 import { pruneCrossPaperDeliveries } from './models/crosspaper-attribution.js';
 import { backfillCrossPaperAttribution } from './routes/kosync.js';
@@ -41,6 +41,9 @@ if (connectorsEnabled) {
   // Jellyfin and Spotify per-match pulls (hourly); Audiobookshelf every 15 minutes.
   startFanInWorker(db, 60 * 60_000, (d) => pollMatched(d, 'jellyfin'));
   startFanInWorker(db, 15 * 60_000, (d) => pollMatched(d, 'audiobookshelf'));
+  // ElevenReader exposes an undocumented per-book API; poll active matches gently.
+  const elevenReaderPollMs = Math.max(60_000, Number(process.env.ELEVENREADER_POLL_INTERVAL_MS ?? 15 * 60_000) || 15 * 60_000);
+  startFanInWorker(db, elevenReaderPollMs, (d) => pollActiveMatches(d, 'elevenreader'));
   startFanInWorker(db, 60 * 60_000, pollSpotify);
 }
 // Daily: pause books with no progress for each user's auto-pause days (reads also check lazily).

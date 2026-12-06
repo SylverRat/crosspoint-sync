@@ -281,6 +281,22 @@ export async function pollMatched(db: DB, connectorId: string, http: HttpTranspo
   return total;
 }
 
+/**
+ * Poll only books that are still being read. Useful for per-book providers with
+ * undocumented or rate-limited APIs: active positions arrive in the background
+ * without repeatedly requesting every historical match.
+ */
+export async function pollActiveMatches(db: DB, connectorId: string, http: HttpTransport = fetchTransport): Promise<number> {
+  let total = 0;
+  for (const userId of usersWithMatches(db, connectorId, false)) {
+    for (const document of inProgressDocuments(db, userId)) {
+      if (!getMatch(db, userId, connectorId, document)?.external_id) continue;
+      total += await pollConnector(db, userId, connectorId, http, { document });
+    }
+  }
+  return total;
+}
+
 /** After Jellyfin is first linked: match books in progress, then pull their positions. */
 export async function jellyfinFirstSync(db: DB, userId: number, http: HttpTransport = fetchTransport): Promise<number> {
   for (const document of inProgressDocuments(db, userId)) {

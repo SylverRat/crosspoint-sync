@@ -1008,7 +1008,8 @@ to highlight-connectors (Readwise, BookOrbit, and Hardcover when its `highlights
 **Fan-in** (read connectors: Audiobookshelf, Jellyfin, BookOrbit, Readwise Reader, ElevenReader, BookFusion) is pulled on a
 background interval for library-wide providers, and on-demand — when a device asks for progress on a
 matched book — for per-book providers. Jellyfin and Spotify also run an hourly per-match pull for users
-with matched books.
+with matched books. ElevenReader checks active matched books every 15 minutes by default (configurable
+with `ELEVENREADER_POLL_INTERVAL_MS`); selecting a manual match also pulls its current position immediately.
 BookOrbit also pulls highlights on that refresh: each one is placed by its CFI in BookOrbit's copy of
 the EPUB and stored as a clipping (chapter codepoint offsets, firmware-style id), skipped when the same
 quote is already a clipping on the book, live or deleted.

@@ -1050,6 +1050,13 @@ export function connectorRoutes(
     // A manual pick also teaches us the book's title/author (if we lacked it),
     // so metadata-less syncs and other connectors benefit.
     backfillDocumentMeta(db, user.id, document, title, author);
+    if (conn.id === 'elevenreader') {
+      // Seed the initial position from the listening service as soon as the
+      // user confirms which ElevenReader book corresponds to this document.
+      const applied = await pollConnector(db, user.id, conn.id, transport, { document, firstContact: true });
+      const queued = backfillConnector(db, user.id, conn.id, document);
+      return c.json({ document, external_id: externalId, source: 'manual', applied, queued });
+    }
     return c.json({ document, external_id: externalId, source: 'manual' });
   });
 

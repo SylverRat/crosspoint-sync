@@ -42,8 +42,11 @@ if (connectorsEnabled) {
   startFanInWorker(db, 60 * 60_000, (d) => pollMatched(d, 'jellyfin'));
   startFanInWorker(db, 15 * 60_000, (d) => pollMatched(d, 'audiobookshelf'));
   // ElevenReader exposes an undocumented per-book API; poll active matches gently.
-  const elevenReaderPollMs = Math.max(60_000, Number(process.env.ELEVENREADER_POLL_INTERVAL_MS ?? 15 * 60_000) || 15 * 60_000);
-  startFanInWorker(db, elevenReaderPollMs, (d) => pollActiveMatches(d, 'elevenreader'));
+  const configuredElevenReaderMinutes = Number(process.env.ELEVENREADER_POLL_INTERVAL_MINUTES ?? 15);
+  const elevenReaderPollMinutes = Number.isFinite(configuredElevenReaderMinutes)
+    ? Math.max(1, Math.floor(configuredElevenReaderMinutes))
+    : 15;
+  startFanInWorker(db, elevenReaderPollMinutes * 60_000, (d) => pollActiveMatches(d, 'elevenreader'));
   startFanInWorker(db, 60 * 60_000, pollSpotify);
 }
 // Daily: pause books with no progress for each user's auto-pause days (reads also check lazily).

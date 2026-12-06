@@ -71,6 +71,13 @@ describe('LinkForm', () => {
     expect(screen.getByPlaceholderText('Paste token')).toBeTruthy()
   })
 
+  it('explains ElevenReader refresh-token setup and its experimental API', () => {
+    render(<LinkForm session={session} conn={{ id: 'elevenreader', name: 'ElevenReader', credential_kind: 'token' }} onLinked={() => {}} />)
+    expect(screen.getByPlaceholderText('Paste Firebase refresh token')).toBeTruthy()
+    expect(screen.getByText(/long-lived account token/)).toBeTruthy()
+    expect(screen.getByText(/does not publish this API/)).toBeTruthy()
+  })
+
   it('Spotify is a sign-in button, not a token field', () => {
     render(<LinkForm session={session} conn={spotify} onLinked={() => {}} />)
     expect(signIn()).toBeTruthy()

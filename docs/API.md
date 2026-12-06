@@ -942,6 +942,9 @@ Lists available connectors and this account's link status.
      "queue": {"pending": 0, "dead": 0}, "queue_errors": []},
     {"id": "readwise", "name": "Readwise", "tier": 1, "beta": false,
      "carries": ["highlight"], "capabilities": {"read": true, "write": true},
+     "credential_kind": "token", "linked": false, "status": null, "account": null},
+    {"id": "elevenreader", "name": "ElevenReader", "tier": 3, "beta": true,
+     "carries": ["progress", "finished"], "capabilities": {"read": true, "write": true},
      "credential_kind": "token", "linked": false, "status": null, "account": null}
   ]
 }
@@ -950,7 +953,7 @@ Lists available connectors and this account's link status.
 #### PUT /api/v1/connectors/{id}
 
 Link/re-link by validating and storing a credential. Body: `{"credential": { ... }}` — shape is
-connector-specific (`{"token": "..."}` for Hardcover and Readwise). The server validates against the
+connector-specific (`{"token": "..."}` for Hardcover and Readwise; ElevenReader takes its Firebase refresh token). The server validates against the
 service before storing; returns `400` if rejected. `{"id": "hardcover", "linked": true,
 "account": "julia"}` on success.
 
@@ -1002,13 +1005,20 @@ Body `{"external_id": "…"}`. `{"found": true, "book": {"externalId", "title",
 so connectors need "Send Metadata" on). **Fan-out** is automatic: a progress PUT enqueues a
 progress/finished event to write-connectors that carry it; a clippings PUT enqueues highlight events
 to highlight-connectors (Readwise, BookOrbit, and Hardcover when its `highlights` option is on). A background worker delivers them with retry/backoff.
-**Fan-in** (read connectors: Audiobookshelf, Jellyfin, BookOrbit, Readwise Reader, BookFusion) is pulled on a
+**Fan-in** (read connectors: Audiobookshelf, Jellyfin, BookOrbit, Readwise Reader, ElevenReader, BookFusion) is pulled on a
 background interval for library-wide providers, and on-demand — when a device asks for progress on a
 matched book — for per-book providers. Jellyfin and Spotify also run an hourly per-match pull for users
 with matched books.
 BookOrbit also pulls highlights on that refresh: each one is placed by its CFI in BookOrbit's copy of
 the EPUB and stored as a clipping (chapter codepoint offsets, firmware-style id), skipped when the same
 quote is already a clipping on the book, live or deleted.
+
+ElevenReader is a beta connector using unofficial, undocumented Reader endpoints and a Firebase
+refresh token from the user's web session. It syncs progress as a percentage derived from the
+Reader character offset; the Sync server cannot turn that offset into an EPUB XPath without the
+Reader's source text, so resume locations are approximate. The Firebase refresh token grants access
+to the user's ElevenReader account and must be treated as a password. The connector does not upload
+books, create reads, or generate audio.
 
 For outgoing BookOrbit clippings, older records without text offsets are located by their full
 quote in BookOrbit's EPUB. Whitespace, soft hyphens, and straight/curly quotation-mark differences are ignored; the match must be

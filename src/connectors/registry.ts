@@ -12,6 +12,7 @@ import { bookorbitConnector } from './bookorbit.js';
 import { spotifyConnector } from './spotify.js';
 import { seekquelConnector } from './seekquel.js';
 import { readestConnector } from './readest.js';
+import { elevenReaderConnector } from './elevenreader.js';
 
 let byId: Map<string, Connector> | undefined;
 
@@ -30,6 +31,7 @@ function connectorRegistry(): Map<string, Connector> {
       spotifyConnector,
       seekquelConnector,
       readestConnector,
+      elevenReaderConnector,
       microblogConnector,
       kindleConnector,
     ];

@@ -136,17 +136,22 @@ no scraping) beats a direct cookie-replay connector (Tier 3, TLS-fingerprint fig
   experimental opt-in; expect breakage on site changes and cookie expiry. Prefer official APIs if
   they ever appear (StoryGraph has discussed one).
 
-### Tier 3 — Cookie-replay possible, but higher blast radius / harder. Spike, don't commit.
+### Tier 3 — Private API or broad-scope credential. Experimental; keep behind beta.
 
-No current targets.
+- **ElevenReader** — the referenced integrations use undocumented `/v1/reader/...` endpoints and a
+  Firebase refresh token copied from the user's web session. This is not a sanctioned Reader API or
+  an ElevenLabs API key. The refresh token is long-lived and can grant broad account access; encrypt
+  it at rest, never log it, and explain the risk before linking. Progress sync is percentage-based
+  because the API exposes a character offset rather than a CrossPoint XPath. Ship only as an
+  explicitly labeled beta prototype; revisit if ElevenLabs publishes a supported Reader API.
 
 ## What this means for the build
 
 1. **Build the hub + connector framework** (generalized tables, registry, queue worker, matcher
    runner, web-UI pairing screen). Durable regardless of which connectors follow.
 2. **Ship Hardcover + Readwise** as the first Tier-1 connectors (token APIs, no extension needed).
-3. **Build the browser extension** — the decided, shared credential-capture path for every
-   cookie-based connector; generalize `extension/` for Tier 2 connectors.
+3. **Build the browser extension** — the decided, shared credential-capture path for
+   cookie-based connectors; generalize `extension/` for Tier 2 connectors.
 4. **Gate Tier 2** (Goodreads/StoryGraph, via the extension) behind an explicit experimental opt-in
    if there's demand; expect maintenance cost and breakage. Revisit if official APIs appear.
 

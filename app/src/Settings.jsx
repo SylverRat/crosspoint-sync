@@ -49,6 +49,7 @@ const HINTS = {
   microblog: 'Keeps your Currently reading and Finished reading bookshelves in sync. Optional clipping sync publishes one post per book and updates its generated content on later syncs, replacing edits made on Micro.blog.',
   readwise: 'Syncs your highlights to Readwise.',
   'readwise-reader': 'Syncs reading progress both ways for matched books, adds your clippings as highlights, and archives finished books. Clippings on a book that is not in Reader go to their own Readwise book. Does not import your Reader library or highlights.',
+  elevenreader: 'Experimental: syncs reading progress both ways with ElevenReader. Positions match by percentage; the Reader API is unofficial and may change.',
   kosync: 'Syncs your reading progress both ways with another KOReader-compatible (KOSync) server. For Calibre-Web, use your library URL ending in /kosync.',
   bookfusion: 'Syncs reading progress with BookFusion. You approve the request on bookfusion.com.',
   audiobookshelf: 'Keeps your place between the ebook and the audiobook. Create an API key in Audiobookshelf under Settings, Users, API Keys.',
@@ -65,6 +66,7 @@ const TOKEN_HELP = {
   microblog: ['Get an app token', 'https://micro.blog/account/apps'],
   readwise: ['Get your access token', 'https://readwise.io/access_token'],
   'readwise-reader': ['Get your access token', 'https://readwise.io/access_token'],
+  elevenreader: ['Open ElevenReader', 'https://elevenreader.io'],
 }
 
 const open = (url) => (isApp ? openUrl(url) : window.open(url, '_blank', 'noopener'))
@@ -313,7 +315,14 @@ export function LinkForm({ session, conn, onLinked }) {
           {help[0]}
         </button>
       )}
-      <input className={`${field} font-mono`} type="password" placeholder="Paste token" value={v.token ?? ''} onChange={set('token')} autoComplete="off" />
+      {conn.id === 'elevenreader' && (
+        <div className="space-y-1.5 rounded-xl bg-stone-50 p-3 text-xs leading-relaxed text-stone-600 ring-1 ring-stone-950/10">
+          <p>Sign in at elevenreader.io, open your browser’s Developer Tools console, and run this command. Paste the result below. It is a long-lived account token; treat it like a password.</p>
+          <code className="block select-all break-all font-mono text-[0.7rem]">copy(JSON.parse(localStorage.getItem(Object.keys(localStorage).find((key) =&gt; key.startsWith('firebase:authUser:')))).stsTokenManager.refreshToken)</code>
+          <p>ElevenReader does not publish this API. This beta connector may stop working if its private endpoints change.</p>
+        </div>
+      )}
+      <input className={`${field} font-mono`} type="password" placeholder={conn.id === 'elevenreader' ? 'Paste Firebase refresh token' : 'Paste token'} value={v.token ?? ''} onChange={set('token')} autoComplete="off" />
       {submit(`Link ${conn.name}`, () => ({
         token: (v.token ?? '').trim().replace(/^Bearer\s+/i, ''),
       }))}

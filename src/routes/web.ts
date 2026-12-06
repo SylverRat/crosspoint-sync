@@ -622,6 +622,7 @@ const HINTS = {
   microblog: 'Connect an app token to keep your Currently reading and Finished reading bookshelves in sync. Optional clipping sync publishes one post per book and updates its generated content on later syncs, replacing edits made on Micro.blog.',
   readwise: 'Paste your Readwise access token from readwise.io/access_token. Syncs your highlights.',
   'readwise-reader': 'Paste your Readwise access token from readwise.io/access_token. Syncs reading progress both ways for matched books, adds your clippings as highlights on the matched document, and archives finished books. Clippings on a book that is not in Reader go to their own Readwise book. Sync a book from your device, then check Matches. Does not import your Reader library or highlights.',
+  elevenreader: 'Experimental: syncs reading progress both ways with ElevenReader. Positions match by percentage; the Reader API is unofficial and may change.',
   kosync: 'Mirror your reading progress to another KOReader-compatible (KOSync) server, so your other devices see it too.',
   bookfusion: 'Connect your BookFusion account to sync reading progress. You will approve the request on bookfusion.com.',
   audiobookshelf: 'Sync your reading position to the matching audiobook on your Audiobookshelf server. Create an API key in Audiobookshelf under Settings, Users, API Keys.',
@@ -646,6 +647,9 @@ const TOKEN_HELP = {
     + '<li>Copy the new token and paste it below.</li>'
     + '</ol><p>Choose the posting blog and automatic clipping sync in <a href="${basePath}/app/#/settings">app Settings</a>.</p>'
     + '<p style="margin-bottom:0">Treat this token like a password: it has full access to your Micro.blog account. CrossPoint Sync encrypts it before storing it.</p></div>',
+  elevenreader: '<div class="muted" style="margin-bottom:18px"><p>Sign in at <a href="https://elevenreader.io" target="_blank" rel="noopener noreferrer">elevenreader.io</a>, open your browser Developer Tools console, and run:</p>'
+    + '<code style="display:block;overflow-wrap:anywhere">copy(JSON.parse(localStorage.getItem(Object.keys(localStorage).find((key) =&gt; key.startsWith(&quot;firebase:authUser:&quot;)))).stsTokenManager.refreshToken)</code>'
+    + '<p>Paste the result below. It is a long-lived account token; treat it like a password. ElevenReader does not publish this API, so this beta connector may stop working if its private endpoints change.</p></div>',
   kindle: '<div class="muted" style="margin-bottom:18px">'
     + '<p style="margin-top:0"><b>Set up with the CrossPoint Kindle Link extension (recommended):</b></p>'
     + '<ol style="padding-left:20px;margin-bottom:10px">'
@@ -678,8 +682,8 @@ function done() { location.href = '${basePath}/account'; }
 function render(conn) {
   const f = $('form');
   if (conn.credential_kind === 'token') {
-    const tokLabel = ID === 'kindle' ? 'Device credential JSON' : 'API token';
-    const tokPlaceholder = ID === 'kindle' ? '{"adp_token": "\u2026"}' : 'paste token';
+    const tokLabel = ID === 'kindle' ? 'Device credential JSON' : ID === 'elevenreader' ? 'Firebase refresh token' : 'API token';
+    const tokPlaceholder = ID === 'kindle' ? '{"adp_token": "\u2026"}' : ID === 'elevenreader' ? 'paste Firebase refresh token' : 'paste token';
     f.innerHTML = (TOKEN_HELP[ID] || '') + '<label>' + tokLabel + '</label><input id="tok" class="mono" type="password" placeholder="' + tokPlaceholder + '">'
       + '<button class="primary full mt" id="go">Link ' + esc(conn.name) + '</button><div class="err" id="e"></div>';
     $('go').onclick = async () => {

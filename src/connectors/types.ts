@@ -101,6 +101,8 @@ export interface InboundChange {
   progress?: string;
   /** Source last-update timestamp, ms epoch — used as the poll cursor. */
   updatedAtMs: number;
+  /** Raw provider fraction when `percentage` has been mapped to this reader's scale. */
+  sourcePercentage?: number;
   /**
    * The source only reports a FURTHEST-read location (Kindle FRL), possibly
    * without a trustworthy timestamp. The fan-in applier must apply it only when

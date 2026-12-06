@@ -1016,8 +1016,9 @@ quote is already a clipping on the book, live or deleted.
 
 ElevenReader is a beta connector using unofficial, undocumented Reader endpoints and a Firebase
 refresh token from the user's web session. It syncs progress as a percentage derived from the
-Reader character offset; the Sync server cannot turn that offset into an EPUB XPath without the
-Reader's source text, so resume locations are approximate. The Firebase refresh token grants access
+Reader character offset and learns a small per-book percentage correction from nearby reader syncs;
+the Sync server cannot turn that offset into an EPUB XPath without the Reader's source text, so resume
+locations are approximate. The Firebase refresh token grants access
 to the user's ElevenReader account and must be treated as a password. The connector does not upload
 books, create reads, or generate audio.
 

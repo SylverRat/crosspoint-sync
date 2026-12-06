@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ConnectorOperationError, SAVE_CREDENTIAL, type Connector, type ConnectorContext, type Credential, type ExternalBook, type HttpTransport, type InboundChange, type Match, type OutboundEvent, type PushResult, type SavableCredential, type ValidateResult } from './types.js';
 import { decideMatch, extractTitleAuthor, normalizeText, type Candidate } from './matching.js';
-import { getMatchSnapshot, setMatchSnapshot } from './store.js';
+import { getMatchSnapshot, latestProgress, setMatchSnapshot } from './store.js';
 
 /**
  * ElevenReader connector (Tier 3, beta). Reader has no documented public API;
@@ -34,7 +34,9 @@ interface ReaderRecord {
   read?: ReaderRecord;
 }
 interface AccessToken { value: string; expiresAt: number }
-interface ProgressSnapshot { progress: number; at?: number }
+interface ProgressSnapshot { progress?: number; at?: number; calibration?: PercentAnchor[] }
+interface PercentAnchor { reader: number; crosspoint: number; at: number }
+interface PercentMapping { scale: number; offset: number }
 
 const accessTokens = new Map<string, AccessToken>();
 const refreshes = new Map<string, Promise<string>>();
@@ -283,12 +285,125 @@ function knownProgress(ctx: ConnectorContext | undefined, match: Match): Progres
   return typeof snapshot?.progress === 'number' ? snapshot : null;
 }
 
+/**
+ * ElevenReader counts its extracted speech text while readers report an EPUB
+ * position. Learn a small per-book linear mapping from close-in-time pairs of
+ * real reader samples and ElevenReader updates. These pairs are only used when
+ * both the timestamps are within five minutes and the fractions within 1.5%.
+ */
+function fitPercentMapping(points: PercentAnchor[]): PercentMapping {
+  if (!points.length) return { scale: 1, offset: 0 };
+  const deltas = points.map((p) => p.crosspoint - p.reader).sort((a, b) => a - b);
+  const medianOffset = deltas[Math.floor(deltas.length / 2)];
+  if (points.length < 2) return { scale: 1, offset: medianOffset };
+
+  const meanReader = points.reduce((sum, p) => sum + p.reader, 0) / points.length;
+  const meanCrosspoint = points.reduce((sum, p) => sum + p.crosspoint, 0) / points.length;
+  const variance = points.reduce((sum, p) => sum + (p.reader - meanReader) ** 2, 0);
+  if (variance < 0.0004) return { scale: 1, offset: medianOffset };
+  const covariance = points.reduce((sum, p) => sum + (p.reader - meanReader) * (p.crosspoint - meanCrosspoint), 0);
+  const scale = covariance / variance;
+  const offset = meanCrosspoint - scale * meanReader;
+  if (!Number.isFinite(scale) || scale < 0.95 || scale > 1.05 || !Number.isFinite(offset) || Math.abs(offset) > 0.02) {
+    return { scale: 1, offset: medianOffset };
+  }
+  return { scale, offset };
+}
+
+function pairPercentEvents(
+  ctx: ConnectorContext,
+  events: { percentage: number; at: number }[]
+): PercentAnchor[] {
+  if (!ctx.document) return [];
+  const document = ctx.document;
+  const samples = ctx.db.prepare(
+    `SELECT percentage, updated_at FROM progress_samples
+       WHERE user_id = ? AND document = ? ORDER BY updated_at DESC LIMIT 200`
+  ).all(ctx.userId, document) as { percentage: number; updated_at: number }[];
+  const anchors: PercentAnchor[] = [];
+  const usedSamples = new Set<number>();
+  for (const event of events) {
+    let bestIndex = -1;
+    let bestScore = Infinity;
+    for (let index = 0; index < samples.length; index++) {
+      if (usedSamples.has(index)) continue;
+      const sample = samples[index];
+      const timeGap = Math.abs(sample.updated_at - event.at);
+      const pctGap = Math.abs(sample.percentage - event.percentage);
+      if (timeGap > 5 * 60 || pctGap > 0.015) continue;
+      const score = timeGap / 300 + pctGap / 0.015 * 0.25;
+      if (score < bestScore) { bestScore = score; bestIndex = index; }
+    }
+    if (bestIndex < 0) continue;
+    usedSamples.add(bestIndex);
+    anchors.push({ reader: event.percentage, crosspoint: samples[bestIndex].percentage, at: event.at });
+  }
+  return anchors;
+}
+
+/** Learn or extend a book-specific correction from nearby real reader syncs. */
+function percentMapping(
+  ctx: ConnectorContext | undefined,
+  match: Match,
+  remote?: { percentage: number; updatedAtMs: number }
+): PercentMapping {
+  if (!ctx?.document) return { scale: 1, offset: 0 };
+  const snapshot = getMatchSnapshot<ProgressSnapshot>(ctx.db, ctx.userId, 'elevenreader', match.externalId);
+  let anchors = snapshot?.calibration?.filter((p) =>
+    Number.isFinite(p.reader) && Number.isFinite(p.crosspoint) && Number.isFinite(p.at)
+  ) ?? [];
+
+  if (!anchors.length) {
+    const history = ctx.db.prepare(
+      `SELECT percentage, at FROM progress_log
+         WHERE user_id = ? AND document = ? AND device_id = 'elevenreader'
+         ORDER BY at DESC LIMIT 40`
+    ).all(ctx.userId, ctx.document) as { percentage: number; at: number }[];
+    if (remote?.updatedAtMs) {
+      const at = Math.floor(remote.updatedAtMs / 1000);
+      if (!history.some((e) => e.at === at && Math.abs(e.percentage - remote.percentage) < 0.000001)) {
+        history.unshift({ percentage: remote.percentage, at });
+      }
+    }
+    anchors = pairPercentEvents(ctx, history);
+  } else if (remote?.updatedAtMs && !anchors.some((p) => Math.abs(p.reader - remote.percentage) < 0.005)) {
+    // Future listening positions become new anchors when a real reader synced
+    // the same book nearby in time and percentage.
+    const at = Math.floor(remote.updatedAtMs / 1000);
+    anchors.push(...pairPercentEvents(ctx, [{ percentage: remote.percentage, at }]));
+  }
+
+  // Retain two distinct, most recent positions. A single position corrects the
+  // offset; two positions also correct a small scale difference across a book.
+  const points: PercentAnchor[] = [];
+  for (const anchor of anchors.sort((a, b) => b.at - a.at)) {
+    if (points.some((p) => Math.abs(p.reader - anchor.reader) < 0.005)) continue;
+    points.push(anchor);
+    if (points.length === 2) break;
+  }
+  if (points.length && (!snapshot?.calibration || JSON.stringify(points) !== JSON.stringify(snapshot.calibration))) {
+    setMatchSnapshot(ctx.db, ctx.userId, 'elevenreader', match.externalId, { ...(snapshot ?? {}), calibration: points });
+  }
+  return fitPercentMapping(points);
+}
+
+function toCrossPointPercentage(readerPercentage: number, mapping: PercentMapping): number {
+  return Math.max(0, Math.min(1, readerPercentage * mapping.scale + mapping.offset));
+}
+
+function toElevenReaderPercentage(crossPointPercentage: number, mapping: PercentMapping): number {
+  if (crossPointPercentage >= 0.999) return 1;
+  return Math.max(0, Math.min(1, (crossPointPercentage - mapping.offset) / mapping.scale));
+}
+
 function rememberProgress(ctx: ConnectorContext | undefined, match: Match, progress: number, at: number): void {
-  if (ctx) setMatchSnapshot(ctx.db, ctx.userId, 'elevenreader', match.externalId, { progress, at } satisfies ProgressSnapshot);
+  if (!ctx) return;
+  const snapshot = getMatchSnapshot<ProgressSnapshot>(ctx.db, ctx.userId, 'elevenreader', match.externalId);
+  setMatchSnapshot(ctx.db, ctx.userId, 'elevenreader', match.externalId, { ...(snapshot ?? {}), progress, at } satisfies ProgressSnapshot);
 }
 
 function unchanged(known: ProgressSnapshot | null, progress: number): boolean {
-  return known != null && Math.abs(known.progress - progress) < SAME_PROGRESS;
+  return typeof known?.progress === 'number' && Math.abs(known.progress - progress) < SAME_PROGRESS;
 }
 
 async function pullProgress(
@@ -297,14 +412,26 @@ async function pullProgress(
   const read = await getRead(cred, match, http);
   if (!read) return null;
   const remote = readProgress(read);
-  if (!remote || remote.updatedAtMs == null) return null;
-  if (unchanged(knownProgress(ctx, match), remote.percentage)) return null;
-  if (sinceMs > 0 && remote.updatedAtMs <= sinceMs) return null;
+  const updatedAtMs = remote?.updatedAtMs;
+  if (!remote || updatedAtMs == null) return null;
+  const mapping = percentMapping(ctx, match, { percentage: remote.percentage, updatedAtMs });
+  const percentage = toCrossPointPercentage(remote.percentage, mapping);
+  const known = knownProgress(ctx, match);
+  const unchangedRemote = unchanged(known, remote.percentage);
+  const current = ctx?.document ? latestProgress(ctx.db, ctx.userId, ctx.document) : null;
+  const rowMatchesRemote = ctx?.document && !known ? Boolean(ctx.db.prepare(
+    `SELECT 1 FROM progress WHERE user_id = ? AND document = ? AND device_id = 'elevenreader' AND ABS(percentage - ?) < ?`
+  ).get(ctx.userId, ctx.document, remote.percentage, SAME_PROGRESS)) : false;
+  const reconciled = (unchangedRemote || rowMatchesRemote) && current?.device_id === 'elevenreader' &&
+    Math.abs(current.percentage - percentage) >= SAME_PROGRESS;
+  if (unchangedRemote && !reconciled) return null;
+  if (!reconciled && sinceMs > 0 && updatedAtMs <= sinceMs) return null;
   return {
     externalId: match.externalId,
-    percentage: remote.percentage,
+    percentage,
+    sourcePercentage: remote.percentage,
     finished: remote.finished,
-    updatedAtMs: remote.updatedAtMs,
+    updatedAtMs,
   };
 }
 
@@ -316,6 +443,7 @@ async function push(
   if (typeof percentage !== 'number' || !Number.isFinite(percentage) || percentage < 0 || percentage > 1) {
     return { ok: false, retryable: false, error: 'invalid reading percentage' };
   }
+  const readerPercentage = toElevenReaderPercentage(percentage, percentMapping(ctx, match));
   const read = await getRead(cred, match, http);
   if (!read) return { ok: false, retryable: false, error: 'Matched ElevenReader book no longer exists' };
   const remote = readProgress(read);
@@ -329,9 +457,9 @@ async function push(
   if (known?.at && known.at > eventAtMs && unchanged(known, remote.percentage)) {
     return { ok: true, note: 'Newer ElevenReader progress kept; sync this book to pull it.' };
   }
-  const offset = Math.round(percentage * remote.charCount);
+  const offset = Math.round(readerPercentage * remote.charCount);
   if (offset === remote.offset) {
-    rememberProgress(ctx, match, percentage, Math.max(eventAtMs, remote.updatedAtMs ?? 0));
+    rememberProgress(ctx, match, remote.percentage, Math.max(eventAtMs, remote.updatedAtMs ?? 0));
     return { ok: true };
   }
   const response = await readerRequest(
@@ -347,12 +475,12 @@ async function push(
   let saved: ReaderRecord | null = null;
   try { saved = recordFrom(await response.json()); } catch { /* Some Reader endpoints return an empty success body. */ }
   const savedProgress = saved ? readProgress(saved) : null;
-  rememberProgress(ctx, match, percentage, Math.max(eventAtMs, savedProgress?.updatedAtMs ?? Date.now()));
+  rememberProgress(ctx, match, savedProgress?.percentage ?? readerPercentage, Math.max(eventAtMs, savedProgress?.updatedAtMs ?? Date.now()));
   return { ok: true };
 }
 
 function progressStored(match: Match, change: InboundChange, ctx: ConnectorContext): void {
-  rememberProgress(ctx, match, change.percentage, change.updatedAtMs);
+  rememberProgress(ctx, match, change.sourcePercentage ?? change.percentage, change.updatedAtMs);
 }
 
 export function clearElevenReaderCache(): void {

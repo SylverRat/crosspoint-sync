@@ -464,7 +464,15 @@ function isBehind(record: ProgressUpsert, current: { percentage: number; progres
   const order = compareXPointers(record.progress, current.progress);
   if (order !== null) return order < 0;
   if (sameSpineItem(record.progress, current.progress)) return false;
-  return record.percentage < current.percentage;
+  // Percentages from different readers are approximate and can differ by a
+  // fraction of a page even when the exact locator is the better position.
+  // Let a real location (XPointer/CFI) replace a percentage-only estimate
+  // within the same reach used when borrowing nearby progress samples.
+  const exactLocation = (progress: string) =>
+    progress.startsWith('/body') || progress.startsWith('/FictionBook') ||
+    progress.startsWith('/html') || progress.startsWith('epubcfi(');
+  const crossFormat = exactLocation(record.progress) !== exactLocation(current.progress);
+  return record.percentage < current.percentage - (crossFormat ? SAMPLE_REACH : 0);
 }
 
 function sameSpineItem(a: string, b: string): boolean {

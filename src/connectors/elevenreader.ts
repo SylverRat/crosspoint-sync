@@ -5,7 +5,7 @@ import { readingMap, wordOffset, wordPath } from './elevenreader-map.js';
 import { decryptCredential, getAccount, getMatch, latestProgress } from './store.js';
 import { extractTitleAuthor, normalizeAuthor, normalizeText } from './matching.js';
 import {
-  ConnectorOperationError, SAVE_CREDENTIAL, type Connector, type ConnectorContext, type InboundChange, type ExternalBook,
+  ConnectorOperationError, SAVE_CREDENTIAL, type Connector, type ConnectorContext, type ExternalBook,
   type HttpTransport, type SavableCredential,
 } from './types.js';
 
@@ -128,28 +128,18 @@ async function library(cred: SavableCredential, http: HttpTransport): Promise<Ex
 }
 
 type Place = { percentage: number; progress?: string; device_id?: string };
-type Listening = { offset: number; length: number; completedAt?: number; atFinish?: number };
-type Checkpoint = Listening & { reader: string };
-
-async function position(cred: SavableCredential, http: HttpTransport, id: string, saved?: string | null) {
+async function position(cred: SavableCredential, http: HttpTransport, id: string) {
   if (!validId(id)) throw new ConnectorOperationError('Invalid ElevenReader book ID.', false);
   const path = '/reads/' + encodeURIComponent(id);
   const read = await request(cred, http, path);
   const length = read.char_count;
   if (read.read_id !== id || typeof length !== 'number' || !Number.isSafeInteger(length) || length <= 0) throw invalid();
-  const prior: Checkpoint | null = saved ? JSON.parse(saved) : null;
-  const completedAt = typeof read.completed_at_unix === 'number' && read.completed_at_unix > 0
-    ? read.completed_at_unix : undefined;
+  const finished = typeof read.completed_at_unix === 'number' && read.completed_at_unix > 0;
   const raw = read.last_listened_char_offset ?? undefined;
   if (raw !== undefined && (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0 || raw > length)) throw invalid();
-  // Completion can coexist with a last word short of the end. A new offset
-  // under the same completion stamp belongs to a reread.
-  const finished = completedAt && (prior?.length !== length || prior.completedAt !== completedAt ||
-    (prior.offset === length && prior.atFinish === raw));
   const offset = finished ? length : raw ?? (read.marked_as_unread === true ? 0 : undefined);
   if (offset === undefined) throw invalid();
-  return { path, offset, length, prior, completedAt, atFinish: finished ? raw : undefined,
-    reported: !!finished || raw !== undefined };
+  return { path, offset, length, reported: finished || raw !== undefined };
 }
 
 /** Only the local, explicit import command needs access to the book text. */
@@ -164,48 +154,22 @@ export async function mappingSource(cred: SavableCredential, http: HttpTransport
   return { length, html: bytes.toString('utf8') };
 }
 
-const observed = new WeakMap<InboundChange, Listening>();
-const readerKey = (p: Place) => fingerprint(JSON.stringify([p.percentage, p.progress]));
-
-// Snapshots belong to a single pairing. A second document may use the same upload.
-function checkpoint(ctx: ConnectorContext | undefined, id: string) {
-  if (!ctx?.document) return null;
-  const row = getMatch(ctx.db, ctx.userId, 'elevenreader', ctx.document);
-  return row?.external_id === id ? row.snapshot : null;
-}
-
-function remember(ctx: ConnectorContext | undefined, id: string, remote: Listening, local: Place) {
-  if (!ctx?.document) return;
-  const { offset, length, completedAt, atFinish } = remote;
-  const value: Checkpoint = { offset, length, completedAt, atFinish, reader: readerKey(local) };
-  const next = JSON.stringify(value);
-  ctx.db.prepare(`UPDATE connector_matches SET snapshot = ?
-    WHERE user_id = ? AND document = ? AND connector_id = 'elevenreader' AND external_id = ? AND snapshot IS NOT ?`)
-    .run(next, ctx.userId, ctx.document, id, next);
-}
-
-// ElevenReader has no reliable position timestamp. If exactly one side moved
-// since the last agreement, follow it in either direction. On first contact
-// or concurrent moves keep the further position, comparing mapped words first.
+// Compare positions directly because ElevenReader has no reliable position timestamp.
 function reconcile(ctx: ConnectorContext | undefined, id: string,
-  { offset, length, prior }: Listening & { prior: Checkpoint | null }, local: Place | null) {
-  const readerMoved = !local || prior?.length !== length || readerKey(local) !== prior.reader;
-  const listeningMoved = prior?.length !== length || offset !== prior.offset;
-  const unchanged = !readerMoved && !listeningMoved;
-  // A past pull may have stored a percentage or borrowed a nearby page.
-  // Upgrade just that connector row, never the reader's own position.
-  const lookup = !unchanged || local?.device_id === 'elevenreader';
-  const map = lookup ? readingMap(ctx, id, length) : undefined;
+  { offset, length }: { offset: number; length: number }, local: Place | null) {
+  const map = readingMap(ctx, id, length);
   const progress = map && offset < length ? wordPath(map, offset) : undefined;
-  if (unchanged) return { winner: progress && progress !== local?.progress ? 'remote' : 'equal', target: offset, progress };
+  // A borrowed page can start earlier than the actual listening offset.
+  if (local?.device_id === 'elevenreader' && local.percentage === offset / length) {
+    return { winner: progress && progress !== local.progress ? 'remote' : 'equal', target: offset, progress };
+  }
   const pct = local?.percentage ?? 0;
-  const mapped = map && local && pct > 0 && pct < 1 ? wordOffset(map, local.progress) : undefined;
+  const mapped = map && local && local.device_id !== 'elevenreader' && pct > 0 && pct < 1 ? wordOffset(map, local.progress) : undefined;
   const target = mapped ?? (pct === 1 ? length : Math.min(length - 1, Math.floor(pct * length + 1e-8)));
   if (offset === target || (map && mapped !== undefined && wordOffset(map, progress) === mapped)) {
     return { winner: 'equal', target, progress };
   }
-  const preferReader = readerMoved === listeningMoved ? target > offset : readerMoved;
-  return { winner: preferReader ? 'reader' : 'remote', target, progress };
+  return { winner: target > offset ? 'reader' : 'remote', target, progress };
 }
 
 export const elevenReaderConnector: Connector = {
@@ -250,25 +214,15 @@ export const elevenReaderConnector: Connector = {
 
   async pullProgress(cred, match, http, _since, ctx) {
     const id = match.externalId;
-    const saved = checkpoint(ctx, id);
-    const remote = await position(cred, http, id, saved);
-    if (!remote.reported || checkpoint(ctx, id) !== saved) return null;
+    const remote = await position(cred, http, id);
+    if (!remote.reported) return null;
     const local = ctx?.document ? latestProgress(ctx.db, ctx.userId, ctx.document) : null;
     const { winner, progress } = reconcile(ctx, id, remote, local);
-    if (winner === 'equal' && local) remember(ctx, id, remote, local);
     if (winner !== 'remote') return null;
     const { offset, length } = remote;
-    const change: InboundChange = { externalId: id, percentage: offset / length, finished: offset === length,
+    return { externalId: id, percentage: offset / length, finished: offset === length,
       progress, precise: true, reconciled: true,
       updatedAtMs: Math.max(nowSeconds(), (local?.updated_at ?? 0) + 1) * 1000 };
-    observed.set(change, remote);
-    return change;
-  },
-
-  progressStored(match, change, ctx) {
-    const remote = observed.get(change);
-    const local = ctx.document && latestProgress(ctx.db, ctx.userId, ctx.document);
-    if (remote && local) remember(ctx, match.externalId, remote, local);
   },
 
   async push(cred, match, ev, http, ctx) {
@@ -279,9 +233,8 @@ export const elevenReaderConnector: Connector = {
       return { ok: false, retryable: false, error: 'Invalid reading percentage.' };
     }
     const id = match.externalId;
-    const saved = checkpoint(ctx, id);
-    const remote = await position(cred, http, id, saved);
-    const local = { percentage: pct, progress: ev.progress };
+    const remote = await position(cred, http, id);
+    const local: Place = { percentage: pct, progress: ev.progress };
     // A user may unlink or select a different upload while the GET is in flight.
     if (ctx) {
       const account = getAccount(ctx.db, ctx.userId, 'elevenreader');
@@ -291,16 +244,13 @@ export const elevenReaderConnector: Connector = {
         throw new ConnectorOperationError('ElevenReader link or book changed. Retry sync.', true);
       }
       const current = latestProgress(ctx.db, ctx.userId, ev.document);
-      if (!current || readerKey(current) !== readerKey(local)) return { ok: true };
-      if (linked.snapshot !== saved) throw new ConnectorOperationError('Position changed. Retry sync.', true);
+      if (!current || current.percentage !== pct || current.progress !== ev.progress) return { ok: true };
+      local.device_id = current.device_id;
     }
     const { winner, target } = reconcile(ctx, id, remote, local);
-    if (winner === 'remote') return { ok: true, note: 'Listening position changed. Sync this book to bring that place back.' };
+    if (winner === 'remote') return { ok: true, note: 'ElevenReader is further ahead. Sync this book to update the reader.' };
     if (winner === 'reader') {
       await request(cred, http, remote.path, { last_listened_char_offset: target, marked_as_unread: false });
-    }
-    if (checkpoint(ctx, id) === saved) {
-      remember(ctx, id, winner === 'reader' ? { ...remote, offset: target, atFinish: undefined } : remote, local);
     }
     return { ok: true };
   },

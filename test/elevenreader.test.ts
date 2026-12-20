@@ -6,7 +6,7 @@ import { decryptCredential, getAccount, getMatch, latestPercentage, saveMatch } 
 import type { HttpTransport } from '../src/connectors/types.js';
 import { resetEncryptionKeyCache } from '../src/crypto/secrets.js';
 import { saveEpubMap } from '../src/connectors/bookfusion-epub.js';
-import { buildReadingMap, wordOffset, wordPath, type ReadingMap } from '../src/connectors/elevenreader-map.js';
+import { buildReadingMap, wordOffset, wordPath, type ReadingMap, chapterCode, buildChapterMap, hasWordMap, readingMap } from '../src/connectors/elevenreader-map.js';
 import { archive, DOC, makeTestApp, registerUser } from './helpers.js';
 
 beforeEach(() => { process.env.TOKEN_ENC_KEY = 'c'.repeat(64); resetEncryptionKeyCache(); });
@@ -168,6 +168,39 @@ it('maps the chapter number to the first prose after images and empty paragraphs
   expect(wordOffset(map, start)).toBe(4900);
   expect(wordOffset(map, '/body/DocFragment[2]/body/p[5]')).toBeUndefined();
   expect(wordPath(map, 4900)).toBe('/body/DocFragment[2]/body/p[4]/i/text().0');
+});
+
+it('protects a full word map when another document shares the upload', async () => {
+  const f = await mapped(4600);
+  const ctx = { db: f.db, userId: f.id, document: 'other' };
+  expect(readingMap(ctx, book.read_id, 10000)).toBeUndefined();
+  expect(hasWordMap(ctx, book.read_id)).toBe(true);
+  expect(hasWordMap(ctx, 'other-upload')).toBe(false);
+});
+
+it('imports a private chapter code without the EPUB on the server', async () => {
+  const chapters = ['Alpha', 'Delta', 'Gamma', 'Theta'];
+  const epub = archive({
+    'META-INF/container.xml': '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>',
+    'package.opf': '<package><manifest>' + chapters.map(id => `<item id="${id}" href="${id}.xhtml"/>`).join('')
+      + '</manifest><spine>' + chapters.map(id => `<itemref idref="${id}"/>`).join('') + '</spine></package>',
+    ...Object.fromEntries(chapters.map((id, i) => [id + '.xhtml',
+      `<html><body><p>${i+1}</p><p><img src="a.png"/></p><p/><p><i>${id}</i> ${story.replace(/(\p{L})(?=\p{L})/gu, '$1\u00ad')}</p></body></html>`])),
+  });
+  const source = chapters.map((id, i) => ('— ' + id + ' ' + story).split(' ')
+    .map((w, j) => `<span c="${i * 1000 + j * 20}">${w}</span>`).join('')).join('');
+  const code = await chapterCode(epub);
+  expect(code).not.toContain('Alpha');
+  const map = buildChapterMap(code, source, 5000, DOC);
+  expect(wordOffset(map, start)).toBe(1020);
+  expect(wordOffset(map, '/body/DocFragment[2]/body/p[4]')).toBe(1020);
+  expect(wordOffset(map, '/body/DocFragment[2]/body/p[5]')).toBeUndefined();
+  expect(wordPath(map, 1020)).toBe('/body/DocFragment[2]/body/p[4]');
+  expect(wordPath(map, 1019)).toBeUndefined();
+  expect(wordPath(map, 1054)).toBe('/body/DocFragment[2]/body/p[4]');
+  expect(wordPath(map, 1080)).toBe('/body/DocFragment[2]/body/p[4]');
+  expect(wordPath(map, 1081)).toBeUndefined();
+  expect(() => buildChapterMap(code, html, 10000, DOC)).toThrow();
 });
 
 it.each(['fresh', 'percentage', 'previous page'])('resumes at the opening without rewinding audio (%s)', async cached => {

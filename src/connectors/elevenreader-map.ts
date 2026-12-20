@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Node, Element } from '@xmldom/xmldom';
 import { parseHTML } from 'linkedom';
 import { epubBodies, loadEpubMap } from './bookfusion-epub.js';
@@ -37,6 +38,9 @@ function indexWords(html: string, length: number) {
   return { index, count: words.length };
 }
 
+// A short private import code can travel from a machine that has the EPUB
+// to the Sync host. Only direct, numbered chapter openings are represented.
+const prefix = (key: string) => createHash('sha256').update(key).digest().subarray(0, 6);
 const basePath = (chapter: number) => canon('/body/DocFragment[' + (chapter + 1) + ']/body');
 
 function opening(body: Element) {
@@ -46,6 +50,43 @@ function opening(body: Element) {
   if (i < 1 || i >= 16) return;
   const key = letters(ps.slice(i, i + 4).map(p => p.textContent).join('')).slice(0, windowSize);
   if (key.length === windowSize) return { p: i + 1, key };
+}
+
+export async function chapterCode(epub: Buffer) {
+  const parts: Buffer[] = [];
+  for await (const { body, index } of epubBodies(epub)) {
+    const start = opening(body);
+    if (!start) continue;
+    const entry = Buffer.alloc(9);
+    entry.writeUInt16BE(index);
+    entry[2] = start.p;
+    prefix(start.key).copy(entry, 3);
+    parts.push(entry);
+  }
+  if (parts.length < 3) throw Error('Too few numbered chapters. Import the original EPUB instead.');
+  return 'chapters:' + Buffer.concat(parts).toString('base64url');
+}
+
+export function buildChapterMap(code: string, html: string, length: number, document: string): ReadingMap {
+  const data = Buffer.from(code.slice('chapters:'.length), 'base64url');
+  if (data.length < 27 || data.length % 9) throw Error('Invalid chapter code.');
+  const { index } = indexWords(html, length);
+  const hits = new Map<string, number>();
+  for (const [key, c] of index) {
+    const id = prefix(key).toString('hex');
+    hits.set(id, hits.has(id) ? -1 : c);
+  }
+  const rows: Row[] = [];
+  let previous = -1;
+  for (let i = 0; i < data.length; i += 9) {
+    const c = hits.get(data.toString('hex', i + 3, i + 9));
+    if (c === undefined || c <= previous) continue;
+    const path = basePath(data.readUInt16BE(i)) + '/p';
+    rows.push([path, [0, c]], [path + '[' + data[i + 2] + ']', [0, c]]);
+    previous = c;
+  }
+  if (rows.length / 2 < Math.max(3, data.length / 9 * 0.75)) throw Error('Chapter code does not match this upload.');
+  return { document, length, rows };
 }
 
 export async function buildReadingMap(epub: Buffer, html: string, length: number, document: string): Promise<ReadingMap> {
@@ -110,12 +151,20 @@ export async function buildReadingMap(epub: Buffer, html: string, length: number
   return { document, length, rows };
 }
 
+function storedMap(ctx: ConnectorContext, id: string): ReadingMap | undefined {
+  const bytes = loadEpubMap(ctx, 'elevenreader', id)?.get('words-v1');
+  return bytes ? JSON.parse(bytes.toString()) : undefined;
+}
+
+// The cache is shared by all documents matched to the same ElevenReader upload.
+export function hasWordMap(ctx: ConnectorContext, id: string) {
+  return storedMap(ctx, id)?.rows.some(([path]) => path.includes('/text()')) ?? false;
+}
+
 export function readingMap(ctx: ConnectorContext | undefined, id: string, length: number) {
   if (!ctx?.document) return;
-  const bytes = loadEpubMap(ctx, 'elevenreader', id)?.get('words-v1');
-  if (!bytes) return;
-  const map: ReadingMap = JSON.parse(bytes.toString());
-  if (map.document === ctx.document && map.length === length) return map;
+  const map = storedMap(ctx, id);
+  if (map?.document === ctx.document && map.length === length) return map;
 }
 
 export function wordOffset(map: ReadingMap, progress: string | undefined) {

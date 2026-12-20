@@ -1003,6 +1003,19 @@ the local EPUB with ElevenReader's processed text without uploading the file
 or changing progress. The saved map contains only paths, offsets, document ID
 and length. Reimport it if you change editions.
 
+**Native installation only.** To import the full EPUB on Ubuntu, run
+
+```sh
+cd /opt/crosspoint-sync
+./node --env-file=/etc/crosspoint-sync.env dist/elevenreader-map.js crosspoint /path/to/book.epub
+```
+
+For numbered chapter openings, run
+`node dist/elevenreader-map.js --chapter-code BOOK.epub` where the EPUB is stored.
+Use the resulting `chapters:…` code instead of the filename on the server.
+Keep it private. It contains short fingerprints of chapter openings and paragraph
+numbers. This import never replaces a full word map.
+
 Protocol references for this independent implementation are
 [MIt9/mcp-elevenreader](https://github.com/MIt9/mcp-elevenreader/blob/38a5c5e074e4b6da6f3e852c6c45d572b6ea6c40/src/mcp_elevenreader/server.py)
 (Firebase, collection paging, read details and completion) and

@@ -80,11 +80,9 @@ export async function pollConnector(
       if (!forward && (!options.firstContact || !(ch.further ?? pct > current.percentage + ECHO_EPSILON))) return 0;
       updatedAt = Math.max(nowSeconds(), current.updated_at + 1);
     }
-    // Furthest-read-only sources (Kindle FRL): apply only when ADVANCING the
-    // canonical position. A lower-or-equal value is always stale — FRL can't be
-    // behind when the user has read further anywhere — so this also covers
-    // undated annotations, which can't be ordered by timestamp at all.
-    if (ch.furthestReadOnly && current && pct <= current.percentage) return 0;
+    // Forward-only sources normally compare percentages. A mapped word can
+    // be further ahead even if the reader reports the end of its page.
+    if (ch.furthestReadOnly && current && !(ch.further ?? pct > current.percentage)) return 0;
     const echoWindow = exact ? 0.000001 : ch.precise ? PRECISE_ECHO_EPSILON : ECHO_EPSILON;
     const samePosition = !forward && current && Math.abs(current.percentage - pct) < echoWindow &&
       (!exact || current.progress.replace(/\[1\]/g, '') === ch.progress!.replace(/\[1\]/g, ''));

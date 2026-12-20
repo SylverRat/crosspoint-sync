@@ -1006,6 +1006,25 @@ not provide a reliable position timestamp.
 Progress is converted between the reader's percentage and ElevenReader's
 character offset. Page boundaries may differ between the two apps.
 
+**Optional EPUB alignment.** To match words instead of estimating the page
+from the listening percentage, run this once with the same EPUB on the server,
+using its `DATABASE_PATH` and `TOKEN_ENC_KEY` environment settings.
+
+```sh
+node dist/elevenreader-map.js USERNAME BOOK.epub [DOCUMENT]
+```
+
+If several books are matched, the command lists their document IDs. It compares
+the local EPUB with ElevenReader's processed text without uploading the file
+or changing progress. The saved map contains only paths, offsets, document ID
+and length. Reimport it if you change editions.
+
+For numbered chapter openings, run
+`node dist/elevenreader-map.js --chapter-code BOOK.epub` where the EPUB is stored.
+Use the resulting `chapters:…` code instead of the filename on the server.
+Keep it private. It contains short fingerprints of chapter openings and paragraph
+numbers. This import never replaces a full word map.
+
 Protocol references for this independent implementation are
 [MIt9/mcp-elevenreader](https://github.com/MIt9/mcp-elevenreader/blob/38a5c5e074e4b6da6f3e852c6c45d572b6ea6c40/src/mcp_elevenreader/server.py)
 (Firebase, collection paging, read details and completion) and

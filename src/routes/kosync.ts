@@ -20,6 +20,7 @@ import { nextChangeSeq } from '../models/changes.js';
 import { reconcileCrossPaperClippings } from '../models/crosspaper-attribution.js';
 import { FINISHED_AT } from '../models/activity.js';
 import { fanOutHighlight, fanOutProgress, highlightFromRow, type ClippingHighlightRow } from '../connectors/fanout.js';
+import { mappedAhead } from '../connectors/elevenreader-map.js';
 import { documentMeta, latestProgress, seedSidecarMatches } from '../connectors/store.js';
 import { scheduleMicroblogClippings } from '../connectors/microblog-clippings.js';
 import { getConnector } from '../connectors/registry.js';
@@ -437,7 +438,10 @@ export function writeDeviceProgress(db: DB, record: ProgressUpsert): { document:
   }
   if (current?.device_id === 'elevenreader') {
     // A borrowed page must not let a lower percentage replace the listening position.
-    if (record.percentage < current.percentage) return { document: clientDocument, stored: false };
+    if (record.percentage < current.percentage && (record.percentage === 0 ||
+        !mappedAhead({ db, userId: record.userId, document: record.document }, current, record.progress))) {
+      return { document: clientDocument, stored: false };
+    }
     record.updatedAt = Math.max(record.updatedAt, current.updated_at + 1);
   } else if (current?.device_id === record.deviceId && current.updated_at > record.updatedAt &&
       db.prepare("SELECT 1 FROM progress WHERE user_id = ? AND document = ? AND device_id = 'elevenreader'")

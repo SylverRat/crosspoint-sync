@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { compareXPointers } from '../models/xpointer.js';
+import { readCapped } from '../models/library.js';
+import { readingMap, wordOffset, wordAt } from './elevenreader-map.js';
 import { decryptCredential, getAccount, getMatch, latestProgress } from './store.js';
 import { extractTitleAuthor, normalizeAuthor, normalizeText } from './matching.js';
 import {
@@ -138,6 +141,18 @@ async function position(cred: SavableCredential, http: HttpTransport, id: string
   return { path, offset, length };
 }
 
+/** Only the local, explicit import command needs access to the book text. */
+export async function mappingSource(cred: SavableCredential, http: HttpTransport, id: string) {
+  const { path, length } = await position(cred, http, id);
+  const res = await send(http, READER + path + '/simple-html?make_pageable=false', {
+    method: 'GET', headers: { Authorization: 'Bearer ' + (await session(cred, http)).bearer },
+  });
+  if (res.status !== 200) throw new Error('ElevenReader text unavailable (HTTP ' + res.status + ').');
+  const bytes = await readCapped(res, 24 * 1024 * 1024);
+  if (!bytes) throw new Error('ElevenReader HTML exceeds 24 MiB.');
+  return { length, html: bytes.toString('utf8') };
+}
+
 export const elevenReaderConnector: Connector = {
   id: 'elevenreader', displayName: 'ElevenReader', tier: 2, beta: true,
   capabilities: { read: true, write: true }, carries: ['progress', 'finished'], credentialKind: 'token',
@@ -178,10 +193,30 @@ export const elevenReaderConnector: Connector = {
     return { ...book, confidence: author && book.author ? 1 : 0.85, queryUsed: wanted.title };
   },
 
-  async pullProgress(cred, match, http) {
+  async pullProgress(cred, match, http, _since, ctx) {
     const { offset, length } = await position(cred, http, match.externalId);
     if (!offset) return null;
-    return { externalId: match.externalId, percentage: offset / length, finished: offset === length,
+    const percentage = offset / length;
+    const map = offset < length ? readingMap(ctx, match.externalId, length) : undefined;
+    const word = map && wordAt(map, offset);
+    const progress = word?.path;
+    let further: boolean | undefined;
+    if (map && ctx?.document) {
+      const local = latestProgress(ctx.db, ctx.userId, ctx.document);
+      if (local?.device_id === 'elevenreader') {
+        // Replace a borrowed page after import, without changing the listening offset.
+        if (percentage === local.percentage && progress && progress !== local.progress) further = true;
+      } else if (local && local.percentage < 1) {
+        const at = wordOffset(map, local.progress);
+        if (at !== undefined) {
+          if ((word?.offset ?? offset) <= at) return null;
+          if (progress) further = true;
+        } else if (progress && (compareXPointers(progress, local.progress) ?? 1) <= 0) {
+          return null;
+        }
+      }
+    }
+    return { externalId: match.externalId, percentage, progress, further, finished: offset === length,
       precise: true, furthestReadOnly: true, updatedAtMs: Date.now() };
   },
 
@@ -194,6 +229,7 @@ export const elevenReaderConnector: Connector = {
     }
     const id = match.externalId;
     const remote = await position(cred, http, id);
+    let mapped: number | undefined;
     // A user may unlink or select a different upload while the GET is in flight.
     if (ctx) {
       const account = getAccount(ctx.db, ctx.userId, 'elevenreader');
@@ -204,10 +240,14 @@ export const elevenReaderConnector: Connector = {
       }
       const current = latestProgress(ctx.db, ctx.userId, ev.document);
       if (!current || current.percentage !== pct || current.progress !== ev.progress) return { ok: true };
+      if (current.device_id !== 'elevenreader' && pct > 0 && pct < 1) {
+        const map = readingMap(ctx, id, remote.length);
+        if (map) mapped = wordOffset(map, ev.progress);
+      }
     }
     const { length, offset } = remote;
     // Keep fractional characters on the reader and reserve the end for 100%.
-    const target = pct === 1 ? length : Math.min(length - 1, Math.floor(pct * length + 1e-8));
+    const target = mapped ?? (pct === 1 ? length : Math.min(length - 1, Math.floor(pct * length + 1e-8)));
     if (target < offset) return { ok: true, note: 'ElevenReader is further ahead. Sync this book to update the reader.' };
     if (target > offset) {
       await request(cred, http, remote.path, { last_listened_char_offset: target, marked_as_unread: false });

@@ -606,8 +606,11 @@ export function connectorRoutes(
       const signal = AbortSignal.timeout(60_000);
       const bounded: HttpTransport = (url, init) => transport(url, { ...init,
         signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal });
-      const pulled = await pollConnector(db, user.id, conn.id, bounded, { signal }).catch(() => 0);
-      return c.json({ pulled, queued: backfillConnector(db, user.id, conn.id) });
+      let incomplete = false;
+      const onPullError = () => { incomplete = true; };
+      const pulled = await pollConnector(db, user.id, conn.id, bounded, { signal, onPullError })
+        .catch(() => { onPullError(); return 0; });
+      return c.json({ pulled, queued: backfillConnector(db, user.id, conn.id), pullIncomplete: incomplete || undefined });
     }
     const queued = backfillConnector(db, user.id, conn.id);
     if (conn.id === 'bookorbit') {

@@ -502,6 +502,12 @@ export function LinkForm({ session, conn, onLinked }) {
   )
 }
 
+function syncNotice(name, incomplete) {
+  return incomplete
+    ? { error: true, title: `Could not retrieve all progress from ${name}` }
+    : { title: `Syncing to ${name}` }
+}
+
 function MatchAndSync({ name, href, busy, onSync }) {
   const button = 'grid size-9 place-items-center rounded-full text-stone-500 active:bg-stone-100 md:hover:bg-stone-100'
   return (
@@ -546,9 +552,10 @@ function Readwise({ session, conns, onChange }) {
     const results = await Promise.allSettled(on.map((c) => api.syncConnector(session, c.id)))
     const failed = results.findIndex((r) => r.status === 'rejected')
     const queued = results.reduce((sum, r) => sum + (r.value?.queued ?? 0), 0)
+    const incomplete = results.some((r) => r.value?.pullIncomplete)
     notify(failed >= 0
       ? { error: true, title: `${on[failed].name}: that didn't work`, detail: results[failed].reason.message }
-      : { title: 'Syncing to Readwise', detail: queued ? `${queued} item${queued === 1 ? '' : 's'} queued` : 'No synced items to queue' })
+      : { ...syncNotice('Readwise', incomplete), detail: queued ? `${queued} item${queued === 1 ? '' : 's'} queued` : 'No synced items to queue' })
     setBusy(null)
     onChange()
   }
@@ -651,7 +658,7 @@ function Service({ session, conn, onChange, part }) {
                 const r = await api.syncConnector(session, conn.id)
                 const queued = r?.queued ? `${r.queued} item${r.queued === 1 ? '' : 's'} queued` : conn.id === 'readwise-reader' ? 'No eligible books to send. Sync a book from your device and check its Reader match in Connected services.' : 'No synced items to queue'
                 notify({
-                  title: `Syncing to ${conn.name}`,
+                  ...syncNotice(conn.name, r?.pullIncomplete),
                   detail: r?.pulled === undefined ? queued : `${r.pulled} position${r.pulled === 1 ? '' : 's'} pulled, ${queued.toLowerCase()}`,
                 })
               })

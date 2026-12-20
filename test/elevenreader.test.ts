@@ -370,3 +370,12 @@ it('uses metadata.elevenreader_id to disambiguate duplicate titles', async () =>
   expect(getMatch(f.db, f.id, 'elevenreader', DOC)).toMatchObject({ source: 'sidecar', external_id: book.read_id });
   expect(f.state.read.last_listened_char_offset).toBe(6500);
 });
+
+it('distinguishes a failed manual pull from an unchanged position', async () => {
+  const f = await setup(0);
+  const sync = async () => (await f.req(base + '/sync', 'POST')).json();
+  f.state.get = 503;
+  expect(await sync()).toMatchObject({ pulled: 0, pullIncomplete: true });
+  f.state.get = 200;
+  expect(await sync()).not.toHaveProperty('pullIncomplete');
+});

@@ -278,6 +278,16 @@ describe('service delivery status', () => {
     expect(screen.getByText('4 books not found in BookOrbit (A, B, C, +1 more)')).toBeTruthy()
   })
 
+  it('warns when a manual pull only partly succeeded', async () => {
+    api.connectors.mockResolvedValue({ connectors: [connector({ id: 'elevenreader', name: 'ElevenReader' })] })
+    api.syncConnector.mockResolvedValue({ pulled: 1, queued: 2, pullIncomplete: true })
+    renderSettings()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync ElevenReader now' }))
+    await waitFor(() => expect(notify).toHaveBeenCalledWith({
+      error: true, title: 'Could not retrieve all progress from ElevenReader', detail: '1 position pulled, 2 items queued',
+    }))
+  })
+
   it('labels the queued count as items rather than books', async () => {
     const { notify } = await import('./ui.jsx')
     api.connectors.mockResolvedValue({ connectors: [connector()] })

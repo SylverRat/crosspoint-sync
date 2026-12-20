@@ -52,6 +52,7 @@ export async function pollConnector(
   http: HttpTransport = fetchTransport,
   options: {
     document?: string; signal?: AbortSignal; throwOnError?: boolean;
+    onPullError?: () => void;
     /** The book was just matched: a further dated position wins even if older than ours. */
     firstContact?: boolean;
     /** Only settle a dated position before a queued push; no highlights. */
@@ -160,6 +161,7 @@ export async function pollConnector(
           enqueue(db, userId, connectorId, { kind: 'bookmark', document: match.document, timestamp: nowSeconds() });
         }
       } catch (err) {
+        options.onPullError?.();
         console.error(JSON.stringify({ msg: 'connector pull failed', connector: connectorId, user_id: userId,
           document: match.document, error: err instanceof Error ? err.message : 'pull failed' }));
         if (err instanceof ConnectorOperationError && err.needsReauth) {

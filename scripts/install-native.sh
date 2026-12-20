@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fresh Ubuntu 26.04 installation behind an HTTPS reverse proxy.
+# Source: the mapping branch, including EPUB alignment and chapter codes.
 # Run in the target guest as root: bash install-native.sh GUEST_IPV4 PROXY_IPV4
 # Refresh only the web UI of this installation: bash install-native.sh --update-web
 # Refresh server code with unchanged dependencies and schema: bash install-native.sh --update-server
@@ -38,8 +39,8 @@ state=/var/lib/$service
 config=/etc/$service.env
 units=/etc/systemd/system
 
-revision=df232278e83e0d509e04e0056b0003f8095c96bd
-source_sha=4b23810be4893e65079e1fa0e859fdfbecbb4692ac2a5700e0f58bf85445fe65
+revision=a6bfb8b453d297eb10a05d10a4bcb24995013476
+source_sha=1f7a2c8e842e48a9f6b38b278e94bcfc0395208a9e4dd3a002f1cf0958b49dce
 version=v24.24.0
 case $(dpkg --print-architecture) in
   amd64) arch=x64; node_sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;

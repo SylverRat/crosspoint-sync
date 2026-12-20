@@ -1,1 +1,0 @@
-ALTER TABLE news_kagi_settings ADD COLUMN tz_offset INTEGER NOT NULL DEFAULT 0;

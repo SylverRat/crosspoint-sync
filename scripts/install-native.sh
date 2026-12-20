@@ -38,8 +38,8 @@ state=/var/lib/$service
 config=/etc/$service.env
 units=/etc/systemd/system
 
-revision=f181cd92a76ac9ce744202f25eaf6697de892489
-source_sha=4915ba59eead8ed91a83f3f2a6526012c83b34307beeb92bf76ae0adabb8d850
+revision=df232278e83e0d509e04e0056b0003f8095c96bd
+source_sha=4b23810be4893e65079e1fa0e859fdfbecbb4692ac2a5700e0f58bf85445fe65
 version=v24.24.0
 case $(dpkg --print-architecture) in
   amd64) arch=x64; node_sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;

@@ -3,7 +3,7 @@
 # Source: the mapping branch, including EPUB alignment and chapter codes.
 # Run in the target guest as root: bash install-native.sh GUEST_IPV4 PROXY_IPV4
 # Refresh only the web UI of this installation: bash install-native.sh --update-web
-# Refresh server code with unchanged dependencies and schema: bash install-native.sh --update-server
+# Refresh server code with unchanged dependencies and optional migration 0065: bash install-native.sh --update-server
 # Forward the entire HTTPS host to http://GUEST_IPV4:8080, preserving Host
 # and setting X-Forwarded-Proto. Back up the database and env file together.
 set -euo pipefail
@@ -39,8 +39,8 @@ state=/var/lib/$service
 config=/etc/$service.env
 units=/etc/systemd/system
 
-revision=a6bfb8b453d297eb10a05d10a4bcb24995013476
-source_sha=1f7a2c8e842e48a9f6b38b278e94bcfc0395208a9e4dd3a002f1cf0958b49dce
+revision=6b9ad79a75164e1a32d8f0dc13d721d2027085af
+source_sha=15b19005fe0a09f79db2dbddb9254dfc0cc2e3c7eb3aafdc724d91a64e4c8639
 version=v24.24.0
 case $(dpkg --print-architecture) in
   amd64) arch=x64; node_sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
@@ -113,10 +113,13 @@ healthy() {
 
 if [[ $mode == server ]]; then
   [[ -s $dest/dist/index.js && ! -L $dest/dist ]] || fail 'Missing native server build.'
+  # 0065 adds a nullable column compatible with the previous server on rollback.
+  migration=0065_reading_session_progress.sql
   if ! cmp -s build/source/package.json "$dest/package.json" ||
      ! cmp -s build/source/node_modules/.package-lock.json "$dest/node_modules/.package-lock.json" ||
-     ! diff -qr build/source/migrations "$dest/migrations"; then
-    fail 'Server-only updates require identical package metadata and migrations.'
+     ! diff -qr -x "$migration" build/source/migrations "$dest/migrations" ||
+     { [[ -e "$dest/migrations/$migration" ]] && ! cmp -s "build/source/migrations/$migration" "$dest/migrations/$migration"; }; then
+    fail 'Server-only updates require identical package metadata and compatible migrations.'
   fi
   if ! systemctl is-active --quiet "$service" || ! healthy; then
     fail 'The current server must be running.'
@@ -131,6 +134,9 @@ if [[ $mode == server ]]; then
   mv build/source/dist "$previous/dist"
   chown -Rh root:root "$previous/dist"
   chmod -R u=rwX,go=rX "$previous/dist"
+  if [[ ! -e "$dest/migrations/$migration" ]]; then
+    install -m 0644 "build/source/migrations/$migration" "$dest/migrations/"
+  fi
   mv --exchange -T "$previous/dist" "$dest/dist"
   if ! systemctl restart "$service" || ! healthy; then
     mv --exchange -T "$previous/dist" "$dest/dist"

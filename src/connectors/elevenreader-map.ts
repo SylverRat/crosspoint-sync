@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Node, Element } from '@xmldom/xmldom';
 import { parseHTML } from 'linkedom';
 import { epubBodies, loadEpubMap } from './bookfusion-epub.js';
+import { compareXPointers } from '../models/xpointer.js';
 import { getMatch } from './store.js';
 import type { ConnectorContext } from './types.js';
 
@@ -210,7 +211,8 @@ export function mappedAhead(ctx: ConnectorContext & { document: string }, curren
   const id = getMatch(ctx.db, ctx.userId, 'elevenreader', ctx.document)?.external_id;
   const map = id && readingMap(ctx, id);
   // A percentage-only import may have borrowed an unrelated nearby page.
-  if (!map || wordAt(map, Math.round(current.percentage * map.length))?.path !== current.progress) return false;
+  if (!map) return (compareXPointers(path, current.progress) ?? 0) > 0;
+  if (wordAt(map, Math.round(current.percentage * map.length))?.path !== current.progress) return false;
   const at = wordOffset(map, path);
   return at !== undefined && at / map.length > current.percentage;
 }

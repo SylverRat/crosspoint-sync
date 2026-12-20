@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { withTransaction, type DB } from '../db/db.js';
+import { compareXPointers } from '../models/xpointer.js';
 import { nowSeconds } from '../models/sync.js';
 import { getConnector, fetchTransport } from './registry.js';
 import { fanOutHighlight, fanOutProgress } from './fanout.js';
@@ -83,6 +84,12 @@ export async function pollConnector(
     // Forward-only sources normally compare percentages. A mapped word can
     // be further ahead even if the reader reports the end of its page.
     if (ch.furthestReadOnly && current && !(ch.further ?? pct > current.percentage)) return 0;
+    // A repeat of the listening offset must not undo a later reader paragraph.
+    if (forward && !exact && current && current.device_id !== connectorId && pct > current.percentage) {
+      const prior = db.prepare('SELECT percentage, progress FROM progress WHERE user_id = ? AND document = ? AND device_id = ?')
+        .get(userId, document, connectorId) as { percentage: number; progress: string } | undefined;
+      if (prior && pct <= prior.percentage && (compareXPointers(current.progress, prior.progress) ?? 0) > 0) return 0;
+    }
     const echoWindow = exact ? 0.000001 : ch.precise ? PRECISE_ECHO_EPSILON : ECHO_EPSILON;
     const samePosition = !forward && current && Math.abs(current.percentage - pct) < echoWindow &&
       (!exact || current.progress.replace(/\[1\]/g, '') === ch.progress!.replace(/\[1\]/g, ''));

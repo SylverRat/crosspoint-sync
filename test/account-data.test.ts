@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ACCOUNT_TABLES } from '../src/models/account-data.js';
+import { latestProgress } from '../src/connectors/store.js';
 import { md5Hex } from '../src/auth/password.js';
 import { adoptFilenameTwin } from '../src/models/merge.js';
 import { seedStatsCounters } from '../src/models/stats-counters.js';
@@ -32,6 +33,22 @@ const archiveOf = async (s: Awaited<ReturnType<typeof fixture>>) => (await s.app
 const restore = (s: Awaited<ReturnType<typeof fixture>>, archive: unknown, mode = 'empty') => s.app.request('/api/v1/account/import', { method: 'POST', headers: s.headers, body: JSON.stringify({ archive, mode }) });
 
 describe('account migration', () => {
+  it('preserves same-second ElevenReader progress ordering when restoring an archive', async () => {
+    const source = await fixture();
+    const insert = source.db.prepare('INSERT INTO progress (user_id, document, device_id, percentage, progress, updated_at, change_seq) VALUES (?, ?, ?, ?, ?, 100, ?)');
+    // Physical and index order need not match the order of the writes.
+    insert.run(source.id, DOC, 'reader-a', 0.6, '/body/p[6]', 20);
+    insert.run(source.id, DOC, 'elevenreader', 0.5, 'elevenreader:500000', 10);
+    source.db.exec('ANALYZE');
+    expect(latestProgress(source.db, source.id, DOC)?.percentage).toBe(0.6);
+    const archive = await archiveOf(source);
+    expect(archive.data.progress.map((row: { device_id: string }) => row.device_id)).toEqual(['elevenreader', 'reader-a']);
+    const target = await fixture();
+    expect((await restore(target, archive)).status).toBe(200);
+    expect(latestProgress(target.db, target.id, DOC)?.percentage).toBe(0.6);
+    source.db.close(); target.db.close();
+  });
+
   it('accepts older archives without separated clipping watermarks', async () => {
     const source = await fixture();
     await seed(source);

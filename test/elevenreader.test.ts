@@ -310,6 +310,18 @@ it('pushes forward, preserves the last pages and does not overwrite later listen
   expect(latestPercentage(f.db, f.id, DOC)).toBe(1);
 });
 
+it.each([false, true])('honors a current manual completion but not a cancelled one (%s)', async cancelled => {
+  const f = await setup(0);
+  await f.put(0.5);
+  await f.drain();
+  expect(f.state.read.last_listened_char_offset).toBe(5000);
+  const url = '/api/v1/documents/' + DOC + '/status';
+  expect((await f.req(url, 'PUT', { status: 'finished' })).status).toBe(200);
+  if (cancelled) expect((await f.req(url, 'PUT', { status: null })).status).toBe(200);
+  await f.drain();
+  expect(f.state.read.last_listened_char_offset).toBe(cancelled ? 5000 : 10000);
+});
+
 it.each([0, 0.3, 0.9999, 1])('does not rewrite an equal position at %s', async pct => {
   const f = await setup(Math.round(pct * 10000));
   await f.put(pct);

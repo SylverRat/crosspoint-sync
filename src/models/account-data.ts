@@ -26,7 +26,10 @@ export function exportAccountData(db: DB, userId: number) {
   const user = db.prepare('SELECT username, display_name, auto_pause_days, include_crosspaper_finished, profile_slug FROM users WHERE id = ?').get(userId)!;
   const data: Record<string, Row[]> = {};
   for (const table of ACCOUNT_TABLES) {
-    data[table] = db.prepare(`SELECT ${columns(db, table).map(c => c.name).join(', ')} FROM ${table} WHERE user_id = ?`).all(userId) as Row[];
+    // Import rebases change sequences in archive order. Preserve same-second
+    // ElevenReader position ties without exporting server-local cursors.
+    const order = table === 'progress' ? ' ORDER BY change_seq, device_id DESC' : '';
+    data[table] = db.prepare(`SELECT ${columns(db, table).map(c => c.name).join(', ')} FROM ${table} WHERE user_id = ?${order}`).all(userId) as Row[];
   }
   return {
     format: 'crosspoint-sync-account', version: 1, exported_at: new Date().toISOString(),

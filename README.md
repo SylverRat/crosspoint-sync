@@ -427,7 +427,9 @@ For an existing Docker Compose installation, change only the service's image to
 environment, data volume or bind mount, and especially the original
 `TOKEN_ENC_KEY`. Before the first switch, stop the service and back up the
 entire data directory (including any SQLite WAL files), Compose configuration
-and encryption key securely. Never use `docker compose down -v`.
+and encryption key securely. The portable account JSON export omits connector
+credentials, matches and EPUB maps; it is not a full backup. Never use
+`docker compose down -v`.
 
 The workflow checks upstream hourly, skips testing and building when both
 published tags already match the merged revision, and otherwise tests the

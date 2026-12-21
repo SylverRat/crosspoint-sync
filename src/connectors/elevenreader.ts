@@ -218,8 +218,18 @@ export const elevenReaderConnector: Connector = {
         throw new ConnectorOperationError('ElevenReader link or book changed. Retry sync.', true);
       }
       const current = latestProgress(ctx.db, ctx.userId, ev.document);
-      if (!current || current.percentage !== pct || current.progress !== ev.progress) return { ok: true };
-      if (current.device_id !== 'elevenreader' && pct > 0 && pct < 1) {
+      // A manual completion has no reader-position snapshot. Check that the
+      // command is still current, rather than treating it as a stale page.
+      if (ev.kind === 'finished' && pct === 1 && ev.progress === undefined) {
+        const finished = ctx.db.prepare(`SELECT status, status_at, finished_date FROM documents
+          WHERE user_id = ? AND document = ?`).get(ctx.userId, ev.document) as
+          { status: string | null; status_at: number | null; finished_date: number | null } | undefined;
+        if (finished?.status !== 'finished' || finished.status_at === null ||
+            (finished.status_at !== ev.timestamp &&
+              (finished.finished_date === null || finished.finished_date + 43200 !== ev.timestamp)) ||
+            (current && current.updated_at > finished.status_at)) return { ok: true };
+      } else if (!current || current.percentage !== pct || current.progress !== ev.progress) return { ok: true };
+      if (current && current.device_id !== 'elevenreader' && pct > 0 && pct < 1) {
         const map = readingMap(ctx, id, remote.length);
         if (map) mapped = wordOffset(map, ev.progress);
       }

@@ -3,7 +3,7 @@ import type { Node, Element } from '@xmldom/xmldom';
 import { parseHTML } from 'linkedom';
 import { epubBodies, loadEpubMap } from './bookfusion-epub.js';
 import { compareXPointers } from '../models/xpointer.js';
-import { getMatch } from './store.js';
+import { getMatch, latestProgress } from './store.js';
 import type { ConnectorContext } from './types.js';
 
 // Each row is an EPUB text node, then pairs of codepoint and ElevenReader
@@ -71,14 +71,16 @@ export async function chapterCode(epub: Buffer) {
 
 export function buildChapterMap(code: string, html: string, length: number, document: string): ReadingMap {
   // Each nine-byte entry encodes to exactly twelve base64url characters.
-  if (!/^chapters:[A-Za-z0-9_-]{36,}$/.test(code) || (code.length - 9) % 12) throw Error('Invalid chapter code.');
+  if (!/^chapters:(?:[A-Za-z0-9_-]{12}){3,}$/.test(code)) throw Error('Invalid chapter code.');
   const data = Buffer.from(code.slice('chapters:'.length), 'base64url');
   const hits = new Map<string, number | undefined>();
   for (let i = 0; i < data.length; i += 9) {
     if (data[i + 2] < 2 || data[i + 2] > 16 || (i && data.readUInt16BE(i) <= data.readUInt16BE(i - 9))) {
       throw Error('Invalid chapter code.');
     }
-    hits.set(data.toString('hex', i + 3, i + 9), undefined);
+    // A repeated opening on either side cannot identify a unique chapter.
+    const id = data.toString('hex', i + 3, i + 9);
+    hits.set(id, hits.has(id) ? -1 : undefined);
   }
   const { index } = indexWords(html, length);
   for (const [key, c] of index) {
@@ -205,6 +207,27 @@ export function wordAt(map: ReadingMap, offset: number) {
   const at = pairs[i + 1];
   if (offset - at > 60) return;
   return { offset: at, path: path.includes('/text()') ? path + '.' + pairs[i] : path };
+}
+
+// A known word outranks a page fraction. Leave the decision to the normal
+// percentage comparison when the map cannot locate both positions.
+export function mappedProgress(ctx: ConnectorContext, id: string, offset: number, length: number) {
+  const map = readingMap(ctx, id, length);
+  if (!map) return;
+  const word = wordAt(map, offset);
+  const progress = word?.path;
+  const local = latestProgress(ctx.db, ctx.userId, map.document);
+  if (!local || local.percentage === 1) return { progress };
+  if (local.device_id === 'elevenreader') {
+    // Upgrade a borrowed page after import without moving the audio.
+    const upgrade = progress && progress !== local.progress && offset / length === local.percentage;
+    return { progress, further: upgrade ? true : undefined };
+  }
+  const at = wordOffset(map, local.progress);
+  if (at !== undefined && word) return { progress, further: word.offset > at };
+  if (at !== undefined && offset <= at) return { further: false };
+  if (progress && (compareXPointers(progress, local.progress) ?? 1) <= 0) return { further: false };
+  return { progress };
 }
 
 export function mappedAhead(ctx: ConnectorContext & { document: string }, current: { percentage: number; progress: string }, path: string) {

@@ -5,12 +5,12 @@ import { fetchTransport } from './connectors/registry.js';
 import { decryptCredential, getAccount, getMatch, stillLinkedAs } from './connectors/store.js';
 import { mappingSource } from './connectors/elevenreader.js';
 import { buildChapterMap, buildReadingMap, chapterCode, hasWordMap } from './connectors/elevenreader-map.js';
-import { saveEpubMap } from './connectors/bookfusion-epub.js';
+import { MAX_ARCHIVE, saveEpubMap } from './connectors/bookfusion-epub.js';
 import { withTransaction } from './db/db.js';
 
 async function main(db: DatabaseSync) {
   const [, , username, file, doc] = process.argv;
-  if (!username || !file) throw Error('Usage: elevenreader-map.js USER EPUB_FILE [DOCUMENT]');
+  if (!username || !file) throw Error('Usage: elevenreader-map.js USER EPUB_FILE_OR_CHAPTER_CODE [DOCUMENT]');
   const choices = db.prepare(`SELECT m.user_id AS userId, m.document, m.external_id AS externalId, d.title
     FROM connector_matches m JOIN users u ON u.id=m.user_id LEFT JOIN documents d USING(user_id,document)
     WHERE m.connector_id='elevenreader' AND m.external_id IS NOT NULL AND u.username=?`).all(username) as
@@ -42,12 +42,13 @@ async function main(db: DatabaseSync) {
 
 function readBook(file: string) {
   const stat = statSync(file);
-  if (!stat.isFile() || stat.size > 200 * 1024 * 1024) throw Error('Expected an EPUB file up to 200 MiB.');
+  if (!stat.isFile() || stat.size > MAX_ARCHIVE) throw Error('Expected an EPUB file up to 200 MiB.');
   return readFileSync(file);
 }
 
 try {
   if (process.argv[2] === '--chapter-code') {
+    if (!process.argv[3]) throw Error('Usage: elevenreader-map.js --chapter-code EPUB_FILE');
     console.log(await chapterCode(readBook(process.argv[3])));
   } else {
     if (!process.env.DATABASE_PATH || !statSync(process.env.DATABASE_PATH).isFile()) throw Error('Missing database.');

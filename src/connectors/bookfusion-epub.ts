@@ -8,7 +8,7 @@ import { ConnectorOperationError, type HttpTransport } from './types.js';
 
 // Providers (BookFusion) ignore Range, so image-heavy books arrive whole. Only the
 // download is this big, and only briefly: the cache keeps just the text entries.
-const MAX_ARCHIVE = 200 * 1024 * 1024;
+export const MAX_ARCHIVE = 200 * 1024 * 1024;
 const MAX_XML = 1024 * 1024;
 const MAX_CACHE = 32 * 1024 * 1024;
 const CACHE_TTL = 15 * 60 * 1000;

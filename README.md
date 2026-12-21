@@ -20,7 +20,7 @@ it also sends books, fonts, sleep screens and plugins over Wi-Fi.
   the ping-pong you get with stock kosync servers.
 - **Server-side service connectors.** Link services such as Hardcover, Micro.blog, Audiobookshelf, Jellyfin, BookOrbit, Readwise Reader, Readwise Books, Seekquel, Screvi, and Readest once; readers continue speaking standard KOSync while the server updates external reading state.
 - **Readwise Reader progress.** Link **Readwise** in Settings, turn on **Readwise Reader**, sync a book from your device, and check its match under the book’s **Connected services** (you can select the matching Reader document manually; only EPUB documents in Reader are matched). Your place in the book syncs both ways, or just the percentage when Reader can't share the EPUB; finishing on your device also archives the Reader document. Clippings are added as highlights on the matched Reader document, so they land in the same Readwise book as highlights made in Reader. Clippings on a book with no Reader match still reach Readwise, as a separate book; choose **Don't sync this book** to keep them out. **Sync now** queues eligible local books, not your entire Reader library. Library files and Reader highlights are not imported. Position matching across readers is approximate, and Reader’s API cannot update PDF reading positions. Newer Reader updates are preserved; use the book’s **Sync now** to pull them.
-- **Readwise Books sessions.** Link **Readwise** in Settings and turn on **Readwise Books** to record your reading sessions there, from that day on. Needs a reader that records sessions, such as CrossPoint 2.1 or CrossInk. They arrive about 15 minutes after your reader syncs. Posting them to your Readwise Books feed is off by default.
+- **Readwise Books sessions.** Link **Readwise** in Settings and turn on **Readwise Books** to record your reading sessions there, from that day on. Supports CrossPoint 2.1, CrossInk and KOReader with the CrossPoint Sync plugin. KOReader page timers are grouped into sessions using the same rules as firmware sessions. They arrive about 15 minutes after your reader syncs. Posting them to your Readwise Books feed is off by default.
 - **ElevenReader (unofficial beta).** [Link your own ElevenReader session](docs/API.md#elevenreader-beta) to sync the furthest position between apps. Choose **Sync now** after linking to match existing books.
 - **BookOrbit on demand.** Reader progress requests fetch the matched book’s latest progress and highlights, and sync its bookmarks both ways. On a book’s page, **Connected services → BookOrbit → Sync now** pulls before queueing outbound updates and refreshes that book’s reading history. BookOrbit has no periodic polling; reading-session uploads trigger delivery directly.
 - **Lossless CrossPoint sync.** An extended API carries the full CrossPoint position (spine,
@@ -415,3 +415,17 @@ Plugin releases are published from the
 [crosspoint-koreader-plugin](https://github.com/crosspoint-reader/crosspoint-koreader-plugin)
 repository. Versions up to 0.2.12 were previously released here as `koreader-v*`
 and are mirrored there with identical ZIPs.
+
+## ElevenReader fork
+
+The `main` branch mirrors the upstream project. The `elevenreader` branch
+includes the optional ElevenReader connector and EPUB alignment.
+
+For Docker Compose use `ghcr.io/sylverrat/crosspoint-sync:elevenreader` on
+linux/amd64, keeping the existing environment and data volumes. The
+ElevenReader update workflow checks upstream hourly, merges it, runs server
+and web tests, builds and smoke-tests the image, then publishes it. A conflict
+or failed check leaves the last published image available. The immutable
+`elevenreader-<commit SHA>` tag identifies each tested build. Run the workflow
+manually to retry a failed update. See [EPUB alignment](docs/API.md#elevenreader-beta)
+for optional word-level mapping.

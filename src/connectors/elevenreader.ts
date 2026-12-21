@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { compareXPointers } from '../models/xpointer.js';
 import { readCapped } from '../models/library.js';
-import { readingMap, wordOffset, wordAt } from './elevenreader-map.js';
+import { readingMap, wordOffset, mappedProgress } from './elevenreader-map.js';
 import { decryptCredential, getAccount, getMatch, latestProgress } from './store.js';
 import { extractTitleAuthor, normalizeAuthor, normalizeText } from './matching.js';
 import {
@@ -75,7 +74,7 @@ async function exchange(token: string, http: HttpTransport) {
   return { fresh, next };
 }
 
-async function request(cred: SavableCredential, http: HttpTransport, path: string, patch?: Json): Promise<Json> {
+async function request(cred: SavableCredential, http: HttpTransport, path: string, patch?: Json) {
   const run = (s: Session) => send(http, READER + path, {
     method: patch ? 'PATCH' : 'GET',
     headers: { Authorization: 'Bearer ' + s.bearer, ...(patch && { 'Content-Type': 'application/json' }) },
@@ -95,9 +94,8 @@ async function request(cred: SavableCredential, http: HttpTransport, path: strin
     throw new ConnectorOperationError(`ElevenReader returned HTTP ${res.status}.`,
       res.status >= 500 || [408, 409, 425, 429].includes(res.status));
   }
-  if (!patch) return object(res);
-  await res.body?.cancel().catch(() => {});
-  return {};
+  if (patch) await res.body?.cancel().catch(() => {});
+  return res;
 }
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9:_-]{1,128}$/.test(id);
@@ -109,7 +107,7 @@ async function library(cred: SavableCredential, http: HttpTransport): Promise<Ex
   const seen = new Set<string>();
   const query = new URLSearchParams({ page_size: '500' });
   for (;;) {
-    const page = await request(cred, http, '/collections/books?' + query);
+    const page = await object(await request(cred, http, '/collections/books?' + query));
     if (!Array.isArray(page.items)) throw invalid();
     for (const item of page.items) {
       if (!validId(item?.read_id) || typeof item.title !== 'string' || !item.title.trim()) continue;
@@ -130,7 +128,7 @@ async function library(cred: SavableCredential, http: HttpTransport): Promise<Ex
 async function position(cred: SavableCredential, http: HttpTransport, id: string) {
   if (!validId(id)) throw new ConnectorOperationError('Invalid ElevenReader book ID.', false);
   const path = '/reads/' + encodeURIComponent(id);
-  const read = await request(cred, http, path);
+  const read = await object(await request(cred, http, path));
   const length = read.char_count;
   if (read.read_id !== id || typeof length !== 'number' || !Number.isSafeInteger(length) || length <= 0) throw invalid();
   const finished = typeof read.completed_at_unix === 'number' && read.completed_at_unix > 0;
@@ -144,10 +142,8 @@ async function position(cred: SavableCredential, http: HttpTransport, id: string
 /** Only the local, explicit import command needs access to the book text. */
 export async function mappingSource(cred: SavableCredential, http: HttpTransport, id: string) {
   const { path, length } = await position(cred, http, id);
-  const res = await send(http, READER + path + '/simple-html?make_pageable=false', {
-    method: 'GET', headers: { Authorization: 'Bearer ' + (await session(cred, http)).bearer },
-  });
-  if (res.status !== 200) throw new Error('ElevenReader text unavailable (HTTP ' + res.status + ').');
+  const res = await request(cred, http, path + '/simple-html?make_pageable=false');
+  if (res.status !== 200) throw invalid();
   const bytes = await readCapped(res, 24 * 1024 * 1024);
   if (!bytes) throw new Error('ElevenReader HTML exceeds 24 MiB.');
   return { length, html: bytes.toString('utf8') };
@@ -160,7 +156,7 @@ export const elevenReaderConnector: Connector = {
   async validate(cred, http) {
     try {
       await session(cred, http, true);
-      const page = await request(cred, http, '/collections/books?page_size=1');
+      const page = await object(await request(cred, http, '/collections/books?page_size=1'));
       if (!Array.isArray(page.items)) throw invalid();
       return { ok: true };
     } catch (e) {
@@ -196,27 +192,10 @@ export const elevenReaderConnector: Connector = {
   async pullProgress(cred, match, http, _since, ctx) {
     const { offset, length } = await position(cred, http, match.externalId);
     if (!offset) return null;
-    const percentage = offset / length;
-    const map = offset < length ? readingMap(ctx, match.externalId, length) : undefined;
-    const word = map && wordAt(map, offset);
-    const progress = word?.path;
-    let further: boolean | undefined;
-    if (map && ctx?.document) {
-      const local = latestProgress(ctx.db, ctx.userId, ctx.document);
-      if (local?.device_id === 'elevenreader') {
-        // Replace a borrowed page after import, without changing the listening offset.
-        if (percentage === local.percentage && progress && progress !== local.progress) further = true;
-      } else if (local && local.percentage < 1) {
-        const at = wordOffset(map, local.progress);
-        if (at !== undefined) {
-          if ((word?.offset ?? offset) <= at) return null;
-          if (progress) further = true;
-        } else if (progress && (compareXPointers(progress, local.progress) ?? 1) <= 0) {
-          return null;
-        }
-      }
-    }
-    return { externalId: match.externalId, percentage, progress, further, finished: offset === length,
+    const mapped = offset < length && ctx?.document
+      ? mappedProgress(ctx, match.externalId, offset, length) : undefined;
+    if (mapped?.further === false) return null;
+    return { externalId: match.externalId, percentage: offset / length, finished: offset === length, ...mapped,
       precise: true, furthestReadOnly: true, updatedAtMs: Date.now() };
   },
 

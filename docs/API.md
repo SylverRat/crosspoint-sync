@@ -1017,7 +1017,8 @@ node dist/elevenreader-map.js USERNAME BOOK.epub [DOCUMENT]
 If several books are matched, the command lists their document IDs. It compares
 the local EPUB with ElevenReader's processed text without uploading the file
 or changing progress. The saved map contains only paths, offsets, document ID
-and length. Reimport it if you change editions.
+and length. If the map cannot locate a position, sync falls back to the
+percentage. Reimport it if you change editions.
 
 For numbered chapter openings, run
 `node dist/elevenreader-map.js --chapter-code BOOK.epub` where the EPUB is stored.

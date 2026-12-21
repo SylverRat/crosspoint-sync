@@ -1,0 +1,139 @@
+name: ElevenReader update
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      retire_legacy:
+        description: Archive and remove the retired branches after a successful release
+        type: boolean
+        default: false
+  push:
+    branches: [elevenreader]
+
+concurrency:
+  group: elevenreader-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    if: github.repository == 'SylverRat/crosspoint-sync' && github.ref == 'refs/heads/elevenreader'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      IMAGE: ghcr.io/sylverrat/crosspoint-sync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: elevenreader
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mirror upstream and merge
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch https://github.com/crosspoint-reader/crosspoint-sync.git main
+          upstream=$(git rev-parse FETCH_HEAD)
+          previous=$(git rev-parse origin/main)
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          if [[ "$previous" != "$upstream" ]]; then
+            if ! git merge-base --is-ancestor "$previous" "$upstream"; then
+              # Preserve the old fork main before making it an exact mirror.
+              git -c "http.extraHeader=AUTHORIZATION: basic $auth" push origin "$previous:refs/tags/archive/main-$previous"
+            fi
+            git -c "http.extraHeader=AUTHORIZATION: basic $auth" push --force-with-lease="refs/heads/main:$previous" origin "$upstream:refs/heads/main"
+          fi
+          git merge --no-edit "$upstream"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check published revision
+        id: image
+        env:
+          REVISION: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # A single-platform docker push has one config digest. Skip only when
+          # both tags already point to the same image, including on manual runs.
+          stable=$(docker manifest inspect "$IMAGE:elevenreader" 2>/dev/null | jq -r '.config.digest // empty' || true)
+          exact=$(docker manifest inspect "$IMAGE:elevenreader-$REVISION" 2>/dev/null | jq -r '.config.digest // empty' || true)
+          if [[ -n "$stable" && "$stable" == "$exact" ]]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.image.outputs.build == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+      - name: Test server and web app
+        if: steps.image.outputs.build == 'true'
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm ci --prefix app
+          npm test --prefix app
+      - name: Build and smoke-test image
+        if: steps.image.outputs.build == 'true'
+        env:
+          REVISION: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --label "org.opencontainers.image.source=https://github.com/SylverRat/crosspoint-sync" --label "org.opencontainers.image.revision=$REVISION" -t "$IMAGE:elevenreader-$REVISION" .
+          docker run -d --name cps -p 127.0.0.1:8080:8080 "$IMAGE:elevenreader-$REVISION"
+          trap 'docker logs cps; docker rm -f cps' EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8080/healthz && break
+            sleep 1
+          done
+          bash scripts/curl-smoke.sh http://127.0.0.1:8080
+      - name: Advance tested branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.extraHeader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/elevenreader
+      - name: Publish tested image
+        if: steps.image.outputs.build == 'true'
+        env:
+          REVISION: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:elevenreader-$REVISION"
+          docker tag "$IMAGE:elevenreader-$REVISION" "$IMAGE:elevenreader"
+          docker push "$IMAGE:elevenreader"
+      - name: Archive and retire old branches
+        if: github.event_name == 'workflow_dispatch' && inputs.retire_legacy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          for branch in sync1 sync2 mapping native-install pull-status; do
+            line=$(git ls-remote --heads origin "refs/heads/$branch")
+            [[ -n "$line" ]] || continue
+            sha=${line%%$'\t'*}
+            git fetch origin "refs/heads/$branch"
+            [[ "$(git rev-parse FETCH_HEAD)" == "$sha" ]]
+            git -c "http.extraHeader=AUTHORIZATION: basic $auth" push --atomic --force-with-lease="refs/heads/$branch:$sha" origin "$sha:refs/tags/archive/$branch-$sha" ":refs/heads/$branch"
+          done

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { writeDeviceProgress } from '../src/routes/kosync.js';
 import { bookorbitConnector } from '../src/connectors/bookorbit.js';
-import { elevenReaderConnector as connector } from '../src/connectors/elevenreader.js';
+import { elevenReaderConnector as connector, mappingSource } from '../src/connectors/elevenreader.js';
 import { pollMatched } from '../src/connectors/fanin.js';
 import { drainQueue } from '../src/connectors/runner.js';
 import { decryptCredential, getAccount, getMatch, latestProgress, latestPercentage, saveMatch } from '../src/connectors/store.js';
@@ -96,6 +96,16 @@ async function mapped(offset: number) {
     new Map([['words-v1', Buffer.from(JSON.stringify(map))]]));
   return { ...f, map };
 }
+
+it('renews an expired session while downloading the alignment text', async () => {
+  const f = provider(5000);
+  let downloads = 0;
+  const http: HttpTransport = (url, init) => url.includes('/simple-html?')
+    ? Promise.resolve(++downloads === 1 ? new Response(null, { status: 401 }) : new Response(html))
+    : f.http(url, init);
+  expect(await mappingSource({ token: f.token }, http, book.read_id)).toEqual({ length: 10000, html });
+  expect(downloads).toBe(2);
+});
 
 it('resolves the opening paragraph instead of the end-of-page percentage and avoids echoes', async () => {
   const f = await mapped(4600);
@@ -192,6 +202,9 @@ it('imports a private chapter code without the EPUB on the server', async () => 
   const invalid = Buffer.from(code.slice(9), 'base64url');
   invalid[2] = 0;
   expect(() => buildChapterMap('chapters:' + invalid.toString('base64url'), source, 5000, DOC)).toThrow();
+  const repeated = Buffer.from(code.slice(9), 'base64url');
+  repeated.copy(repeated, 12, 3, 9); // Two chapters claim the same opening.
+  expect(() => buildChapterMap('chapters:' + repeated.toString('base64url'), source, 5000, DOC)).toThrow();
   const map = buildChapterMap(code, source, 5000, DOC);
   expect(wordOffset(map, start)).toBe(1020);
   expect(wordOffset(map, '/body/DocFragment[2]/body/p[4]')).toBe(1020);

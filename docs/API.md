@@ -999,9 +999,16 @@ uploads, pick the right read ID under **Connected services** on the book.
 A reader can also supply `metadata.elevenreader_id`.
 
 The server checks matched books hourly and when a reader requests progress.
-The furthest position wins. Moving back in one app never moves the other
-app back. Avoid simultaneous playback and sync because ElevenReader does
-not provide a reliable position timestamp.
+The first sync keeps the furthest position. After both sides agree, a change
+on one side (including a rewind or explicit zero) follows that side. The
+last agreement is saved per match and is cleared on relink or rematch; a
+changed text length requires a new agreement. If both sides moved, the
+further position wins. A new reader opening at the cover or a known reader
+replaying its previous place cannot reset the listening position. An active
+reader or a known reader making a distinguishable backward move can rewind.
+Avoid simultaneous playback and sync: ElevenReader has no reliable position
+timestamp or atomic compare-and-set API. Identical replays without a client
+timestamp cannot always be distinguished from actual navigation.
 
 Progress is converted between the reader's percentage and ElevenReader's
 character offset. Page boundaries may differ between the two apps.

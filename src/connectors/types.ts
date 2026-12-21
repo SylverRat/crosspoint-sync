@@ -102,6 +102,8 @@ export interface InboundChange {
   /** The service's own percentage, when it counts differently, and whether the place is past ours. */
   servicePercentage?: number;
   further?: boolean;
+  /** An undated source moved since its last agreed position, including backwards. */
+  observedMove?: boolean;
   /** Source last-update timestamp, ms epoch — used as the poll cursor. */
   updatedAtMs: number;
   /**

@@ -66,9 +66,9 @@ export async function pollConnector(
   function apply(ch: InboundChange, document: string, onStored?: () => void): number {
     const exact = ch.progress !== undefined;
     const current = latestProgress(db, userId, document);
-    // Precise forward-only sources can be ordered by progress alone, even for
-    // the last character or a pending push. Keep the unrounded fraction.
-    const forward = ch.precise && ch.furthestReadOnly;
+    // Precise positions settled by a source can preserve real observation time
+    // and the unrounded fraction, including a confirmed backward move.
+    const forward = ch.precise && (ch.furthestReadOnly || ch.observedMove);
     const dated = exact || forward || connectorId === 'bookorbit';
     const pct = exact || forward ? ch.percentage : ch.finished || ch.percentage >= 0.999 ? 1 : ch.percentage;
     let updatedAt = dated ? Math.floor(ch.updatedAtMs / 1000) : nowSeconds();
@@ -86,7 +86,7 @@ export async function pollConnector(
     // be further ahead even if the reader reports the end of its page.
     if (ch.furthestReadOnly && current && !(ch.further ?? pct > current.percentage)) return 0;
     // A repeat of the listening offset must not undo a later reader paragraph.
-    if (forward && !exact && current && current.device_id !== connectorId && pct > current.percentage) {
+    if (forward && !ch.observedMove && !exact && current && current.device_id !== connectorId && pct > current.percentage) {
       const prior = db.prepare('SELECT percentage, progress FROM progress WHERE user_id = ? AND document = ? AND device_id = ?')
         .get(userId, document, connectorId) as { percentage: number; progress: string } | undefined;
       if (prior && pct <= prior.percentage && (compareXPointers(current.progress, prior.progress) ?? 0) > 0) return 0;
@@ -101,7 +101,7 @@ export async function pollConnector(
     const borrow = !exact && (!ch.precise || hasPathOnlyReader(db, userId, document));
     const sample = borrow ? nearestProgressSample(db, userId, document, pct) : null;
     // A higher listening fraction can still resolve to an earlier borrowed page.
-    if (forward && current && sample && (compareXPointers(sample.progress, current.progress) ?? 0) < 0) return 0;
+    if (forward && !ch.observedMove && current && sample && (compareXPointers(sample.progress, current.progress) ?? 0) < 0) return 0;
     const progress = ch.progress ?? sample?.progress ?? `${connectorId}:${Math.round(pct * 1_000_000)}`;
     const position = sample?.position ?? null;
     upsertProgress(db, {

@@ -426,17 +426,31 @@ function clientTime(value: unknown): number {
  * (a reader opening the file at its cover, say) is dropped, `stored` is false,
  * and the device finds the further position on its next pull. The exception
  * is a re-read: the device that finished a book may move it back. Another
- * device still can't, and an unfinished book still only moves forward. Moving
+ * device still can't, except for an established ElevenReader pairing. Moving
  * a book back from any device goes through PUT /api/v1/progress or a reset.
  */
 export function writeDeviceProgress(db: DB, record: ProgressUpsert): { document: string; stored: boolean } {
   const clientDocument = record.document;
   record.document = adoptFilenameTwin(db, record.userId, clientDocument, record.metadata?.filename ?? null, record.updatedAt);
   const current = latestProgress(db, record.userId, record.document);
-  if (current && isBehind(record, current) && !isReread(current, record.deviceId)) {
+  const paired = current && db.prepare(`SELECT 1 FROM connector_matches m
+    JOIN connector_accounts a USING(user_id,connector_id) WHERE m.user_id=? AND m.document=?
+    AND m.connector_id='elevenreader' AND m.external_id IS NOT NULL
+    AND json_valid(m.snapshot) AND json_type(m.snapshot,'$.device')='text'
+    AND a.enabled=1 AND a.status='ok'`).get(record.userId, record.document);
+  if (paired && current && record.updatedAt < current.updated_at && current.device_id === record.deviceId)
+    return { document: clientDocument, stored: false };
+  const previous = paired && current?.device_id === 'elevenreader' && db.prepare(`SELECT percentage, progress FROM progress
+    WHERE user_id=? AND document=? AND device_id=?`).get(record.userId, record.document, record.deviceId);
+  if (previous && previous.percentage === record.percentage && String(previous.progress).replace(/\[1\]/g, '') === record.progress.replace(/\[1\]/g, '') &&
+      (current!.percentage !== record.percentage || current!.progress !== record.progress)) return { document: clientDocument, stored: false };
+  const rewind = paired && current && record.updatedAt >= current.updated_at &&
+    (current.device_id === record.deviceId || (previous && record.percentage < current.percentage &&
+      (compareXPointers(record.progress, current.progress) ?? (record.progress === previous.progress ? 0 : 1)) <= 0));
+  if (current && !rewind && isBehind(record, current) && !isReread(current, record.deviceId)) {
     return { document: clientDocument, stored: false };
   }
-  if (current && record.percentage < current.percentage && !isReread(current, record.deviceId)) {
+  if (current && !rewind && record.percentage < current.percentage && !isReread(current, record.deviceId)) {
     // When arrival order breaks a tie, a lower fraction needs proof of a later paragraph.
     const listening = current.device_id === 'elevenreader';
     const tied = record.updatedAt === current.updated_at && current.device_id !== record.deviceId &&

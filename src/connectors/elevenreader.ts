@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
+import { compareXPointers } from '../models/xpointer.js';
 import { readCapped } from '../models/library.js';
-import { readingMap, wordOffset, mappedProgress } from './elevenreader-map.js';
+import { readingMap, wordOffset, wordAt, mappedProgress } from './elevenreader-map.js';
 import { decryptCredential, getAccount, getMatch, latestProgress } from './store.js';
 import { extractTitleAuthor, normalizeAuthor, normalizeText } from './matching.js';
 import {
-  ConnectorOperationError, SAVE_CREDENTIAL, type Connector, type ExternalBook,
+  ConnectorOperationError, SAVE_CREDENTIAL, type Connector, type ConnectorContext, type InboundChange, type ExternalBook,
   type HttpTransport, type SavableCredential,
 } from './types.js';
 
@@ -136,7 +137,7 @@ async function position(cred: SavableCredential, http: HttpTransport, id: string
   if (raw !== undefined && (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0 || raw > length)) throw invalid();
   const offset = finished ? length : raw ?? (read.marked_as_unread === true ? 0 : undefined);
   if (offset === undefined) throw invalid();
-  return { path, offset, length };
+  return { path, offset, length, reported: finished || raw !== undefined };
 }
 
 /** Only the local, explicit import command needs access to the book text. */
@@ -147,6 +148,44 @@ export async function mappingSource(cred: SavableCredential, http: HttpTransport
   const bytes = await readCapped(res, 24 * 1024 * 1024);
   if (!bytes) throw new Error('ElevenReader HTML exceeds 24 MiB.');
   return { length, html: bytes.toString('utf8') };
+}
+
+type Place = NonNullable<ReturnType<typeof latestProgress>>;
+type Listening = { offset: number; length: number };
+type Checkpoint = Listening & { reader: string; progress: string; device: string };
+const observed = new WeakMap<InboundChange, { remote: Listening; saved: string | null }>();
+const readerKey = (p: { percentage: number; progress: string }) =>
+  fingerprint(JSON.stringify([p.percentage, p.progress.replace(/\[1\]/g, '')]));
+
+function snapshot(ctx: ConnectorContext | undefined, id: string) {
+  if (!ctx?.document) return null;
+  const row = getMatch(ctx.db, ctx.userId, 'elevenreader', ctx.document);
+  return row?.external_id === id ? row.snapshot : null;
+}
+
+function checkpoint(saved: string | null, length: number): Checkpoint | null {
+  try {
+    const p = saved && JSON.parse(saved);
+    return p?.length === length && Number.isSafeInteger(p.offset) && p.offset >= 0 &&
+      p.offset <= length && typeof p.reader === 'string' && typeof p.progress === 'string' &&
+      typeof p.device === 'string' ? p : null;
+  } catch { return null; }
+}
+
+function remember(ctx: ConnectorContext | undefined, id: string, remote: Listening, local: Place, saved: string | null) {
+  if (!ctx?.document) return;
+  const value: Checkpoint = { offset: remote.offset, length: remote.length, reader: readerKey(local),
+    progress: local.progress, device: local.device_id };
+  ctx.db.prepare(`UPDATE connector_matches SET snapshot = ? WHERE user_id = ? AND document = ?
+    AND connector_id = 'elevenreader' AND external_id = ? AND snapshot IS ?`)
+    .run(JSON.stringify(value), ctx.userId, ctx.document, id, saved);
+}
+
+function targetOffset(ctx: ConnectorContext | undefined, id: string, remote: Listening, pct: number,
+  progress: string | undefined, listening = false) {
+  const map = !listening && pct > 0 && pct < 1 ? readingMap(ctx, id, remote.length) : undefined;
+  return (map ? wordOffset(map, progress) : undefined) ??
+    (pct === 1 ? remote.length : Math.min(remote.length - 1, Math.floor(pct * remote.length + 1e-8)));
 }
 
 export const elevenReaderConnector: Connector = {
@@ -190,13 +229,43 @@ export const elevenReaderConnector: Connector = {
   },
 
   async pullProgress(cred, match, http, _since, ctx) {
-    const { offset, length } = await position(cred, http, match.externalId);
-    if (!offset) return null;
-    const mapped = offset < length && ctx?.document
-      ? mappedProgress(ctx, match.externalId, offset, length) : undefined;
-    if (mapped?.further === false) return null;
-    return { externalId: match.externalId, percentage: offset / length, finished: offset === length, ...mapped,
-      precise: true, furthestReadOnly: true, updatedAtMs: Date.now() };
+    const id = match.externalId;
+    const saved = snapshot(ctx, id);
+    const remote = await position(cred, http, id);
+    if (!remote.reported || snapshot(ctx, id) !== saved) return null;
+    const { offset, length } = remote;
+    const local = ctx?.document ? latestProgress(ctx.db, ctx.userId, ctx.document) : null;
+    const prior = checkpoint(saved, length);
+    const mapped = offset < length && ctx?.document ? mappedProgress(ctx, id, offset, length) : undefined;
+    const readerMoved = local && prior && readerKey(local) !== prior.reader;
+    const confirmed = !!(local && prior && !readerMoved && offset !== prior.offset);
+    const target = local && targetOffset(ctx, id, remote, local.percentage, local.progress, local.device_id === 'elevenreader');
+    const map = readingMap(ctx, id, length);
+    const sameWord = local && map && local.device_id !== 'elevenreader' &&
+      wordAt(map, offset)?.offset === wordOffset(map, local.progress) && wordOffset(map, local.progress) !== undefined;
+    // Refuse to acknowledge a different account after an in-flight request.
+    const account = ctx && getAccount(ctx.db, ctx.userId, 'elevenreader');
+    if (ctx && (!account?.enabled || account.status !== 'ok' || decryptCredential(account).token !== cred.token)) return null;
+    if (local && (offset === target || sameWord) && mapped?.further !== true) {
+      remember(ctx, id, remote, local, saved);
+      return null;
+    }
+    // A previous agreement permits a listening rewind, but a stale observation
+    // of that agreement must not replace a reader's pending new position.
+    if (prior && offset === prior.offset &&
+        !(local?.device_id === 'elevenreader' && mapped?.further === true)) return null;
+    if (!confirmed && (!offset || mapped?.further === false)) return null;
+    const change: InboundChange = { externalId: id, percentage: offset / length, finished: offset === length,
+      ...mapped, ...(confirmed && { further: true, observedMove: true }),
+      precise: true, furthestReadOnly: !confirmed, updatedAtMs: Date.now() };
+    observed.set(change, { remote, saved });
+    return change;
+  },
+
+  progressStored(match, change, ctx) {
+    const observation = observed.get(change);
+    const local = ctx.document && latestProgress(ctx.db, ctx.userId, ctx.document);
+    if (observation && local) remember(ctx, match.externalId, observation.remote, local, observation.saved);
   },
 
   async push(cred, match, ev, http, ctx) {
@@ -207,8 +276,11 @@ export const elevenReaderConnector: Connector = {
       return { ok: false, retryable: false, error: 'Invalid reading percentage.' };
     }
     const id = match.externalId;
+    const context = ctx && { ...ctx, document: ev.document };
+    const saved = snapshot(context, id);
     const remote = await position(cred, http, id);
-    let mapped: number | undefined;
+    let current: Place | null = null;
+    const manual = ev.kind === 'finished' && pct === 1 && ev.progress === undefined;
     // A user may unlink or select a different upload while the GET is in flight.
     if (ctx) {
       const account = getAccount(ctx.db, ctx.userId, 'elevenreader');
@@ -217,10 +289,10 @@ export const elevenReaderConnector: Connector = {
           linked?.external_id !== id) {
         throw new ConnectorOperationError('ElevenReader link or book changed. Retry sync.', true);
       }
-      const current = latestProgress(ctx.db, ctx.userId, ev.document);
+      current = latestProgress(ctx.db, ctx.userId, ev.document);
       // A manual completion has no reader-position snapshot. Check that the
       // command is still current, rather than treating it as a stale page.
-      if (ev.kind === 'finished' && pct === 1 && ev.progress === undefined) {
+      if (manual) {
         const finished = ctx.db.prepare(`SELECT status, status_at, finished_date FROM documents
           WHERE user_id = ? AND document = ?`).get(ctx.userId, ev.document) as
           { status: string | null; status_at: number | null; finished_date: number | null } | undefined;
@@ -229,18 +301,30 @@ export const elevenReaderConnector: Connector = {
               (finished.finished_date === null || finished.finished_date + 43200 !== ev.timestamp)) ||
             (current && current.updated_at > finished.status_at)) return { ok: true };
       } else if (!current || current.percentage !== pct || current.progress !== ev.progress) return { ok: true };
-      if (current && current.device_id !== 'elevenreader' && pct > 0 && pct < 1) {
-        const map = readingMap(ctx, id, remote.length);
-        if (map) mapped = wordOffset(map, ev.progress);
-      }
+      if (snapshot(context, id) !== saved) throw new ConnectorOperationError('Position changed. Retry sync.', true);
     }
     const { length, offset } = remote;
-    // Keep fractional characters on the reader and reserve the end for 100%.
-    const target = mapped ?? (pct === 1 ? length : Math.min(length - 1, Math.floor(pct * length + 1e-8)));
-    if (target < offset) return { ok: true, note: 'ElevenReader is further ahead. Sync this book to update the reader.' };
-    if (target > offset) {
+    const target = targetOffset(context, id, remote, pct, ev.progress, current?.device_id === 'elevenreader');
+    const prior = checkpoint(saved, length);
+    const readerMoved = current && prior && readerKey(current) !== prior.reader;
+    const order = current && prior ? compareXPointers(current.progress, prior.progress) : null;
+    const mapped = readingMap(context, id, length);
+    const exact = mapped && current && wordOffset(mapped, current.progress) !== undefined;
+    // A mapped page can open a few characters before the actual listening word.
+    if (!manual && current && exact && target === wordAt(mapped, offset)?.offset) {
+      remember(context, id, remote, current, saved);
+      return { ok: true };
+    }
+    // Only a changed reader position against the same remote offset permits
+    // a backward write. A later unmapped XPath with a smaller fraction isn't a rewind.
+    const rewind = remote.reported && prior && readerMoved && offset === prior.offset &&
+      (exact || (order !== null ? order <= 0 : current!.device_id === prior.device ||
+        (prior.device === 'elevenreader' && !mapped)));
+    if (target < offset && !rewind) return { ok: true, note: 'ElevenReader is further ahead. Sync this book to update the reader.' };
+    if (target !== offset) {
       await request(cred, http, remote.path, { last_listened_char_offset: target, marked_as_unread: false });
     }
+    if (!manual && current && (remote.reported || target !== offset)) remember(context, id, { offset: target, length }, current, saved);
     return { ok: true };
   },
 };

@@ -53,7 +53,8 @@ it('invalidates the preview when the time zone changes', async () => {
   fireEvent.change(screen.getByLabelText('Reading-history file'), { target: { files: [new File(['sqlite'], 'history.db')] } })
   fireEvent.click(screen.getByRole('button', { name: 'Review history' }))
   await screen.findByRole('button', { name: 'Import 0 books' })
-  fireEvent.change(screen.getByLabelText('Reading time zone'), { target: { value: 'UTC' } })
+  const timezone = screen.getByLabelText('Reading time zone')
+  fireEvent.change(timezone, { target: { value: timezone.value === 'UTC' ? 'America/New_York' : 'UTC' } })
   expect(screen.queryByRole('button', { name: 'Import 0 books' })).toBeNull()
 })
 

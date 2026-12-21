@@ -44,15 +44,15 @@ Not to be confused with the "CrossPoint Sync" Wi-Fi file-transfer app for Xteink
 
 ### Docker
 
-Published images support `linux/amd64` and `linux/arm64` (including Raspberry Pi
-running a 64-bit OS). Docker automatically selects the matching architecture.
+This fork publishes an ElevenReader-enabled image for `linux/amd64`.
+The original project also publishes `linux/arm64` images.
 
 ```sh
 docker run -d --name crosspoint-sync \
   -p 8080:8080 \
   -v crosspoint-data:/data \
   -e TOKEN_ENC_KEY=<output of openssl rand -hex 32> \
-  ghcr.io/crosspoint-reader/crosspoint-sync:main
+  ghcr.io/sylverrat/crosspoint-sync:elevenreader
 ```
 
 `TOKEN_ENC_KEY` is optional. Without it, sync works but linking services (Hardcover,
@@ -418,14 +418,30 @@ and are mirrored there with identical ZIPs.
 
 ## ElevenReader fork
 
-The `main` branch mirrors the upstream project. The `elevenreader` branch
-includes the optional ElevenReader connector and EPUB alignment.
+The default `elevenreader` branch contains the connector and optional EPUB
+alignment. The update workflow merges upstream directly; no local mirror branch
+or server-side updater is required.
 
-For Docker Compose use `ghcr.io/sylverrat/crosspoint-sync:elevenreader` on
-linux/amd64, keeping the existing environment and data volumes. The
-ElevenReader update workflow checks upstream hourly, merges it, runs server
-and web tests, builds and smoke-tests the image, then publishes it. A conflict
-or failed check leaves the last published image available. The immutable
-`elevenreader-<commit SHA>` tag identifies each tested build. Run the workflow
-manually to retry a failed update. See [EPUB alignment](docs/API.md#elevenreader-beta)
-for optional word-level mapping.
+For an existing Docker Compose installation, change only the service's image to
+`ghcr.io/sylverrat/crosspoint-sync:elevenreader` (linux/amd64). Keep the existing
+environment, data volume or bind mount, and especially the original
+`TOKEN_ENC_KEY`. Before the first switch, stop the service and back up the
+entire data directory (including any SQLite WAL files), Compose configuration
+and encryption key securely. Never use `docker compose down -v`.
+
+The workflow checks upstream hourly, skips testing and building when both
+published tags already match the merged revision, and otherwise tests the
+server and web app, builds and smoke-tests the image before publishing.
+Conflicts or failed checks leave the last published image available. Check
+[Actions](https://github.com/SylverRat/crosspoint-sync/actions/workflows/elevenreader.yml)
+if an update fails; resolve conflicts manually and rerun after fixing them.
+GitHub may suspend scheduled runs after prolonged repository inactivity.
+
+For rollback, record the currently running image digest before updating.
+Pin a known-good digest (or the corresponding `elevenreader-<commit SHA>` tag)
+in Compose and recreate the service. If a newer version migrated the database,
+stop the service and restore the matching pre-update data backup and key
+before starting the older image. A rollback to a backup can lose subsequent
+reading activity. Pause any automatic updater while rolling back.
+
+See [EPUB alignment](docs/API.md#elevenreader-beta) for optional word-level mapping.

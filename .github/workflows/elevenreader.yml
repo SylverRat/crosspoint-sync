@@ -37,18 +37,13 @@ jobs:
           upstream=$(git rev-parse FETCH_HEAD)
           git merge --no-edit "$upstream"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
       - name: Check published revision
         id: image
         env:
           REVISION: ${{ steps.merge.outputs.sha }}
         run: |
           set -euo pipefail
-          # Compare raw manifests, including OCI indexes with attestations.
+          # Public GHCR manifests need no login. Compare raw manifests, including OCI indexes.
           # A missing tag or failed registry request must never skip a build.
           stable=$(docker buildx imagetools inspect --raw "$IMAGE:elevenreader" 2>/dev/null) || stable=''
           exact=$(docker buildx imagetools inspect --raw "$IMAGE:elevenreader-$REVISION" 2>/dev/null) || exact=''
@@ -87,6 +82,9 @@ jobs:
             sleep 1
           done
           bash scripts/curl-smoke.sh http://127.0.0.1:8080
+          docker exec cps node --input-type=module -e 'import { getConnector } from "./dist/connectors/registry.js"; const c = getConnector("elevenreader"); if (!c?.capabilities.read || !c.capabilities.write) process.exit(1)'
+          docker exec cps node --check dist/elevenreader-map.js
+          curl -fsS http://127.0.0.1:8080/icons/elevenreader.png -o /dev/null
       - name: Advance tested branch
         env:
           GH_TOKEN: ${{ github.token }}
@@ -95,6 +93,12 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           git -c "http.extraHeader=AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/elevenreader
+      - uses: docker/login-action@v3
+        if: steps.image.outputs.build == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - name: Publish tested image
         if: steps.image.outputs.build == 'true'
         env:

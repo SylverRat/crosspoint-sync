@@ -4,7 +4,7 @@ import { bookorbitConnector } from '../src/connectors/bookorbit.js';
 import { elevenReaderConnector as connector, mappingSource } from '../src/connectors/elevenreader.js';
 import { pollMatched } from '../src/connectors/fanin.js';
 import { drainQueue } from '../src/connectors/runner.js';
-import { decryptCredential, getAccount, getMatch, latestProgress, latestPercentage, saveMatch } from '../src/connectors/store.js';
+import { decryptCredential, getAccount, getMatch, latestProgress, latestPercentage, saveMatch, upsertAccount } from '../src/connectors/store.js';
 import type { HttpTransport } from '../src/connectors/types.js';
 import { resetEncryptionKeyCache } from '../src/crypto/secrets.js';
 import { saveEpubMap } from '../src/connectors/bookfusion-epub.js';
@@ -762,4 +762,45 @@ it.each([0, 50])('does not promote an incomparable XPath delayed by %i seconds',
     progress: '/body/DocFragment[2]/body/div[2]', percentage: 0.31, position: null,
     metadata: null, updatedAt: current.updated_at - delay });
   expect(latestProgress(f.db, f.id, DOC)).toEqual(current);
+});
+
+it('pulls a manually matched listening position before sending a queued cover position', async () => {
+  const f = await setup(6500, false);
+  await f.put(0);
+  expect((await f.req(base + '/matches/' + DOC, 'PUT', { external_id: book.read_id })).status).toBe(200);
+  expect(getMatch(f.db, f.id, 'elevenreader', DOC)?.first_pull_pending).toBe(1);
+  await f.drain();
+  expect(latestPercentage(f.db, f.id, DOC)).toBe(0.65);
+  expect(f.patches).toEqual([]);
+  expect(getMatch(f.db, f.id, 'elevenreader', DOC)?.first_pull_pending).toBe(0);
+});
+
+it('keeps an ElevenReader rewind despite a known ABS position, but accepts fresh further listening', async () => {
+  const f = await setup(6000);
+  await f.put(0.6);
+  await f.drain();
+  upsertAccount(f.db, f.id, 'audiobookshelf', { server: 'https://abs.test', token: 't' }, null);
+  saveMatch(f.db, f.id, 'audiobookshelf', DOC, { externalId: 'li_1', externalEdition: '1000', confidence: 1 }, 'manual');
+  const abs = { duration: 1000, currentTime: 500, progress: 0.5, lastUpdate: 1000 };
+  const http: HttpTransport = async (url, init) => {
+    if (!url.startsWith('https://abs.test/')) return f.http(url, init);
+    if (init.method === 'PATCH') {
+      Object.assign(abs, JSON.parse(init.body!));
+      return Response.json({});
+    }
+    return Response.json(abs);
+  };
+  expect(await pollMatched(f.db, 'audiobookshelf', http)).toBe(0);
+  f.state.read.last_listened_char_offset = 3000;
+  expect(await pollMatched(f.db, 'elevenreader', http)).toBe(1);
+  expect(await pollMatched(f.db, 'audiobookshelf', http)).toBe(0);
+  expect(latestPercentage(f.db, f.id, DOC)).toBe(0.3);
+  await drainQueue(f.db, http, 10);
+  expect(abs.currentTime).toBe(300);
+  expect(f.patches).toEqual([]);
+  Object.assign(abs, { currentTime: 700, progress: 0.7 });
+  expect(await pollMatched(f.db, 'audiobookshelf', http)).toBe(1);
+  expect(latestPercentage(f.db, f.id, DOC)).toBe(0.7);
+  await drainQueue(f.db, http, 10);
+  expect(f.patches).toEqual([{ last_listened_char_offset: 7000, marked_as_unread: false }]);
 });

@@ -29,6 +29,8 @@ pub fn run() {
       #[cfg(target_os = "ios")]
       native_scroll(_app)?;
       #[cfg(target_os = "ios")]
+      show_splash(_app)?;
+      #[cfg(target_os = "ios")]
       refresh::install(_app)?;
       Ok(())
     })
@@ -59,6 +61,7 @@ pub fn run() {
       widget::update_widget,
       widget::update_shortcuts,
       set_appearance,
+      launch_ready,
       supports_native_chrome,
       reader_display,
       reader_is_duo,
@@ -105,6 +108,27 @@ fn native_scroll(app: &tauri::App) -> tauri::Result<()> {
     let _: () = msg_send![scroll, setAlwaysBounceVertical: true];
     let _: () = msg_send![view, setAllowsBackForwardNavigationGestures: true];
   })
+}
+
+// gen/apple/Sources/crosspoint-sync-app/Splash.swift
+#[cfg(target_os = "ios")]
+extern "C" {
+  fn crosspoint_show_splash(webview: *const std::ffi::c_void);
+  fn crosspoint_hide_splash();
+}
+
+#[cfg(target_os = "ios")]
+fn show_splash(app: &tauri::App) -> tauri::Result<()> {
+  use tauri::Manager;
+  let Some(window) = app.get_webview_window("main") else { return Ok(()) };
+  window.with_webview(|webview| unsafe { crosspoint_show_splash(webview.inner() as _) })
+}
+
+// The page has painted its first frame.
+#[tauri::command]
+fn launch_ready() {
+  #[cfg(target_os = "ios")]
+  unsafe { crosspoint_hide_splash() }
 }
 
 // iOS: the page stops bouncing (so it can't pull to refresh) while a sheet is open;

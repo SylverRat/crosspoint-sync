@@ -133,8 +133,8 @@ function ReadingCarousel({ session, books, findEpub, onRead }) {
     </button>
   )
   return (
-    <div className={`carousel -mx-4 grid grid-cols-1 md:-mx-8 lg:-mx-12 ${canRead ? '-mb-3 grid-rows-[calc(var(--cover)*1.5+2.25rem)_auto_3rem]' : 'grid-rows-[calc(var(--cover)*1.5+2.25rem)_auto]'}`}>
-      <ul ref={list} onScroll={place} onKeyDown={onKeyDown} onFocus={() => setInside(true)} onBlur={(e) => setInside(e.currentTarget.contains(e.relatedTarget))} className="isolate col-start-1 row-span-full row-start-1 flex snap-x snap-mandatory overflow-x-auto pt-4 [scrollbar-width:none] before:w-[calc(50%-var(--step)/2)] before:shrink-0 after:w-[calc(50%-var(--step)/2)] after:shrink-0">
+    <div className={`carousel -mx-4 grid grid-cols-1 md:-mx-8 lg:-mx-12 ${canRead ? '-mb-3 grid-rows-[calc(var(--cover)*1.5+2.75rem)_auto_3rem]' : 'grid-rows-[calc(var(--cover)*1.5+2.75rem)_auto]'}`}>
+      <ul ref={list} onScroll={place} onKeyDown={onKeyDown} onFocus={() => setInside(true)} onBlur={(e) => setInside(e.currentTarget.contains(e.relatedTarget))} className="isolate col-start-1 row-span-full row-start-1 flex snap-x snap-mandatory overflow-x-auto pt-6 [scrollbar-width:none] before:w-[calc(50%-var(--step)/2)] before:shrink-0 after:w-[calc(50%-var(--step)/2)] after:shrink-0">
         {order.map((b, i) => (
           <li key={b.document} className="carousel-item relative w-(--step) shrink-0 snap-center">
             {/* Tab enters the list at the middle cover, then goes through the others. */}
@@ -385,7 +385,7 @@ function MoreBooks() {
         </Card>
       </>}
 
-      <h2 className={`mt-8 ${h2}`}>Remote Catalogs</h2>
+      <h2 className={`mt-8 ${h2}`}>Online Catalogs</h2>
       <Card className="mt-3 divide-y divide-stone-100">
         {catalogs.map((c) => (
           <a key={c.id} href={`#/browse/${c.id}`} className="flex min-h-13 items-center gap-3 px-5 py-3 text-base text-stone-900 active:bg-stone-100">
@@ -454,7 +454,7 @@ export default function Library({ session, books, activity, tab, onChange }) {
           {rows || <EmptyState compact icon={Search} title="No books match">Try another title or author.</EmptyState>}
           {isApp && (
             <Card className="mt-5"><a href={catalogSearchHref(query.trim())} className="flex min-h-13 items-center gap-3 px-5 py-3 text-base text-stone-900 active:bg-stone-100">
-              <span className="min-w-0 flex-1 truncate">Search remote catalogs for “{query.trim()}”</span><ChevronRight className="size-4 text-stone-400" />
+              <span className="min-w-0 flex-1 truncate">Search online catalogs for “{query.trim()}”</span><ChevronRight className="size-4 text-stone-400" />
             </a></Card>
           )}
         </>

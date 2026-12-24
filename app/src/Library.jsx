@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, Merge, Plus, Search, Smartphone, Star } from 'lucide-react'
 import { OpenEpub, ReadBook, ReaderSheet, catalogSearchHref, fileBook, libraryBook, libraryMatchKey, localEpubs, usePhoneFiles } from './ReadBook.jsx'
 import { isApp } from './api.js'
 import { loadCatalogs } from './catalogs.js'
 import { useShowCrossPaper } from './CrossPaper.jsx'
-import { StarRating, firstDuplicate, norm } from './Book.jsx'
-import { BackBar, Card, SHELVES, STATUS, Sheet, Cover, EmptyAction, EmptyState, ProgressBar, SearchField, SearchToggle, ago, arrowButton, pct } from './ui.jsx'
+import { RATING_WORDS, StarRating, firstDuplicate, norm, useRating } from './Book.jsx'
+import { nativeSheets, useNativeSheet } from './nativeSheet.js'
+import { BackBar, Card, FadeIn, SHELVES, STATUS, Sheet, Cover, EmptyAction, EmptyState, ProgressBar, SearchField, SearchToggle, ago, arrowButton, pct } from './ui.jsx'
 
 const h1 = 'pr-24 font-display text-[2.125rem]/11 font-semibold text-title'
 const h2 = 'font-display text-xl font-semibold text-stone-900'
@@ -41,29 +42,6 @@ function ReadingCard({ session, book, epub, onRead }) {
       )}
     </div>
   )
-}
-
-const seen = new Set() // Covers shown before; they do not fade in again.
-// Shows the covers of books together once they are loaded. Until then a light glides over what lies behind them.
-function FadeIn({ books, className, children }) {
-  const key = books.map((b) => b.cover_url || b.document).join('\n')
-  const ref = useRef(null)
-  const [, redraw] = useState(null)
-  useEffect(() => {
-    if (!key || seen.has(key)) return
-    let live = true
-    const loading = [...ref.current.querySelectorAll('img')].filter((img) => !img.complete)
-    Promise.all(loading.map((img) => new Promise((done) => { img.addEventListener('load', done); img.addEventListener('error', done) }))).then(() => {
-      if (!live) return
-      seen.add(key)
-      redraw(key)
-    })
-    return () => { live = false }
-  }, [key])
-  return <>
-    {!seen.has(key) && <span aria-hidden="true" className="shimmer absolute inset-0 overflow-hidden rounded-[inherit]" />}
-    <span ref={ref} className={`block transition-opacity duration-300 motion-reduce:transition-none ${seen.has(key) ? '' : 'opacity-0'} ${className}`}>{children}</span>
-  </>
 }
 
 const scrollTimelines = globalThis.CSS?.supports?.('animation-timeline: view()')
@@ -183,6 +161,22 @@ function MiniStars({ value }) {
   )
 }
 
+// The native rating row sends 1–5, or 0 when the current star is tapped again.
+export function NativeRatingSheet({ session, book, title, onChange, onClose }) {
+  const { value, whole, error, rate } = useRating(session, book, onChange)
+  useNativeSheet(useId(), {
+    title,
+    rows: [
+      { id: 'rating', kind: 'rating', label: 'How was it?', value: String(whole ?? 0), detail: whole ? `${value === whole ? '' : `${value} of 5 · `}${RATING_WORDS[whole - 1]}` : 'Tap to rate' },
+      error && { id: 'error', kind: 'text', label: `Couldn't save your rating: ${error}`, destructive: true },
+    ].filter(Boolean),
+  }, {
+    onField: (_, v) => { const n = Number(v); if (n ? n !== whole : whole) rate(n || whole) },
+    onDismiss: onClose,
+  })
+  return null
+}
+
 // Finished and abandoned books show your rating (or a "Rate" button) on the author line.
 // Rating happens in a sheet with the book page's full-size stars.
 function RowRating({ session, book, onChange }) {
@@ -190,6 +184,7 @@ function RowRating({ session, book, onChange }) {
   const [open, setOpen] = useState(false)
   useEffect(() => setRating(book.user_rating || null), [book.user_rating])
   const title = book.title || 'this book'
+  const rated = (next, here) => { setRating(next); if (next && here) setOpen(false); onChange?.() }
   return (
     <>
       <button
@@ -202,12 +197,14 @@ function RowRating({ session, book, onChange }) {
       >
         {rating ? <MiniStars value={rating} /> : <><Star className="size-3.5 text-stone-400" strokeWidth={1.75} />Rate</>}
       </button>
-      {open && (
+      {open && (nativeSheets() ? (
+        <NativeRatingSheet session={session} book={{ ...book, user_rating: rating }} title={title} onChange={rated} onClose={() => setOpen(false)} />
+      ) : (
         <Sheet title={title} onClose={() => setOpen(false)}>
           <p className="text-sm text-stone-500">How was it?</p>
-          <StarRating session={session} book={{ ...book, user_rating: rating }} onChange={(next, here) => { setRating(next); if (next && here) setOpen(false); onChange?.() }} />
+          <StarRating session={session} book={{ ...book, user_rating: rating }} onChange={rated} />
         </Sheet>
-      )}
+      ))}
     </>
   )
 }

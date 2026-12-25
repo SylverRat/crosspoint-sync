@@ -13,7 +13,7 @@ use unicode_normalization::UnicodeNormalization;
 
 type Res<T> = Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
-  e.to_string()
+  format!("{e:#}") // with the cause: connection.js looks for a lost connection in it
 }
 
 /// What we know about a downloaded file (from the catalog entry it came from).
@@ -107,6 +107,8 @@ pub async fn opds_image(url: String, auth: Option<Auth>) -> Res<String> {
 pub async fn download_book(
   app: AppHandle,
   url: String,
+  // The name to save under; by default the server or the entry gives it.
+  name: Option<String>,
   mime: Option<String>,
   auth: Option<Auth>,
   meta: BookMeta,
@@ -123,7 +125,10 @@ pub async fn download_book(
   .await
   .map_err(err)?;
 
-  let name = download_name(&url, mime.as_deref(), ct.as_deref(), cd.as_deref(), &meta);
+  let name = match name {
+    Some(name) => safe_name(&name)?,
+    None => download_name(&url, mime.as_deref(), ct.as_deref(), cd.as_deref(), &meta),
+  };
   let dir = books_dir(&app)?;
   let name = unique_name(&dir, &name);
   fs::write(dir.join(&name), &bytes).map_err(err)?;
@@ -170,15 +175,27 @@ pub async fn read_download(app: AppHandle, name: String) -> Res<tauri::ipc::Resp
   Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// The cover inside an EPUB on this phone, empty when it has none. id: its entry in Send's queue, else it is a download.
+/// An EPUB on this phone. id: its entry in Send's queue, else it is a download.
+fn open_epub(app: &AppHandle, name: &str, id: Option<String>) -> Res<std::io::BufReader<fs::File>> {
+  let path = match id {
+    Some(id) => crate::import_store::path(&crate::imports::queue_dir(app)?, &id).map_err(err)?,
+    None => books_dir(app)?.join(safe_name(name)?),
+  };
+  Ok(std::io::BufReader::new(fs::File::open(path).map_err(err)?))
+}
+
+/// [title, author] inside an EPUB on this phone, null without a title.
+#[tauri::command]
+pub async fn epub_details(app: AppHandle, name: String, id: Option<String>) -> Res<Option<(String, String)>> {
+  let file = open_epub(&app, &name, id)?;
+  tauri::async_runtime::spawn_blocking(move || crate::epub_name::details(file)).await.map_err(err)
+}
+
+/// The cover inside an EPUB on this phone, empty when it has none.
 #[tauri::command]
 pub async fn epub_cover(app: AppHandle, name: String, id: Option<String>) -> Res<tauri::ipc::Response> {
-  let path = match id {
-    Some(id) => crate::import_store::path(&crate::imports::queue_dir(&app)?, &id).map_err(err)?,
-    None => books_dir(&app)?.join(safe_name(&name)?),
-  };
-  let file = fs::File::open(path).map_err(err)?;
-  let cover = tauri::async_runtime::spawn_blocking(move || crate::epub_name::cover(std::io::BufReader::new(file))).await.map_err(err)?;
+  let file = open_epub(&app, &name, id)?;
+  let cover = tauri::async_runtime::spawn_blocking(move || crate::epub_name::cover(file)).await.map_err(err)?;
   Ok(tauri::ipc::Response::new(cover.unwrap_or_default()))
 }
 
@@ -483,6 +500,21 @@ fn disposition_filename(cd: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  // app/src/connection.js reads this text.
+  #[tokio::test]
+  async fn a_connection_lost_during_the_answer_is_named_in_the_error() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+      let (mut socket, _) = server.accept().unwrap();
+      let _ = socket.read(&mut [0; 1024]);
+      let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: 100\r\n\r\n<feed>");
+    });
+    let error = opds::fetch_feed(&opds::Auth::None, &url).await.map(|_| ()).map_err(err).unwrap_err();
+    assert!(error.starts_with("error decoding response body: ") && error.contains("error reading a body from connection"), "{error}");
+  }
 
   #[test]
   fn upload_names_are_nfc_with_or_without_metadata_renaming() {

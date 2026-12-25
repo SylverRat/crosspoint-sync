@@ -12,7 +12,7 @@ import { api, isApp, setShowUntitled, showUntitled } from './api.js'
 import { pullCatalogs } from './catalogs.js'
 import { setShowCrossPaper, showCrossPaper } from './CrossPaper.jsx'
 import { setIncludeCrossPaperInFinishedBooks, useIncludeCrossPaperInFinishedBooks } from './crossPaperCounts.js'
-import { ActionSheet, Bone, Card, copyText, EmptyState, notify, SaveRecoveryToken, segment, segments, Tabs, Toggle, useLoad } from './ui.jsx'
+import { ActionSheet, Bone, Card, copyText, EmptyState, ErrorNote, notify, OfflineNote, reason, SaveRecoveryToken, segment, segments, Tabs, Toggle, useLoad } from './ui.jsx'
 import { saveFile, savedMessage } from './shareCard.js'
 import { SendingOptions } from './Send.jsx'
 import { useNativeBack } from './tabbar.js'
@@ -799,7 +799,7 @@ function Services({ session, sub }) {
     const timer = setTimeout(() => reloadRef.current(), 5000)
     return () => clearTimeout(timer)
   }, [pending, loading, data])
-  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load services ({error.message}).</p>
+  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load services{reason(error)}.</p>
   if (!data) return <Loader2 className="mx-auto my-6 size-5 animate-spin text-stone-400" />
   if (data.encryption === 'disabled') {
     return <p className="py-4 text-sm text-stone-500">This server can&apos;t store service logins (no TOKEN_ENC_KEY is set).</p>
@@ -898,7 +898,7 @@ function AutoPause({ session }) {
   const [data, error, reload] = useLoad(() => api.autoPause(session), [session], `auto-pause ${session.username}@${session.server}`)
   const [draft, setDraft] = useState(null) // the typed days while editing, else the saved value shows
   const [busy, setBusy] = useState(false)
-  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load this setting ({error.message}).</p>
+  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load this setting{reason(error)}.</p>
   if (!data) return <Loader2 className="mx-auto my-6 size-5 animate-spin text-stone-400" />
   const save = async (next) => {
     setDraft(null)
@@ -955,7 +955,7 @@ function Profile({ session }) {
   const [data, error, reload] = useLoad(() => api.profile(session), [session], `profile ${session.username}@${session.server}`)
   const [busy, setBusy] = useState(false)
   const [name, setName] = useState(null) // the typed name while editing, else the saved one shows
-  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load your profile ({error.message}).</p>
+  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load your profile{reason(error)}.</p>
   if (!data) return <Loader2 className="mx-auto my-6 size-5 animate-spin text-stone-400" />
   const saveName = async () => {
     const next = name?.trim() || null
@@ -1296,6 +1296,7 @@ function Page({ title, back = '#/', label = 'Library', children }) {
         </a>
         <h1 className="font-display text-[2.125rem]/11 font-semibold text-title">{title}</h1>
       </div>
+      <OfflineNote stale={false} />
       {children}
     </div>
   )
@@ -1391,7 +1392,7 @@ export function CrossPointOpds({ session, onCatalogs }) {
   const [data, error, reload] = useLoad(() => api.opdsSources(session), [session], `opds-sources ${session.username}@${session.server}`)
   const [v, setV] = useState(null) // the form while adding
   const [busy, setBusy] = useState(false)
-  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load your catalogs ({error.message}).</p>
+  if (error && !data) return <p className="py-4 text-sm text-stone-500">Couldn&apos;t load your catalogs{reason(error)}.</p>
   if (!data) return <Loader2 className="mx-auto my-6 size-5 animate-spin text-stone-400" />
   const run = async (work) => {
     setBusy(true)
@@ -1535,10 +1536,11 @@ export function Matches({ session, id }) {
       </div>
       <h1 className="font-display text-[2.125rem]/11 font-semibold text-title md:mt-3 md:text-4xl">{service} matches</h1>
       <p className="mt-1 text-sm/6 text-stone-500">Which book on {service} each title you read maps to. Fix any that matched wrong.</p>
+      {books && <OfflineNote />}
       {readwise.length > 1 && <Tabs route="settings" tabs={readwise.map((c) => [c.id, c.name])} tab={id} />}
 
       {error && !books ? (
-        <p className="py-6 text-sm text-stone-500">Couldn&apos;t load matches ({error.message}).</p>
+        error.unreachable ? <ErrorNote error={error} /> : <p className="py-6 text-sm text-stone-500">Couldn&apos;t load matches ({error.message}).</p>
       ) : !books ? (
         <Card className="mt-4 divide-y divide-stone-100">
           {[0, 1, 2, 3].map((i) => (
@@ -1561,7 +1563,7 @@ export function Matches({ session, id }) {
                     {b.author && `${b.author} · `}
                     {b.matched ? (
                       <span className="text-emerald-700">{b.source === 'manual' ? 'Matched by you' : 'Matched'}</span>
-                    ) : b.source === 'manual' ? (
+                    ) : isOff(b) ? (
                       'Not syncing'
                     ) : (
                       <span className="text-amber-700">Not matched</span>
@@ -1583,6 +1585,7 @@ export function Matches({ session, id }) {
                   id={id}
                   name={name}
                   book={b}
+                  off={isOff(b)}
                   onDone={() => {
                     setPicking(null)
                     reload()
@@ -1597,8 +1600,11 @@ export function Matches({ session, id }) {
   )
 }
 
+// Set by the user not to sync to the service.
+export const isOff = (m) => !!m && !m.matched && m.source === 'manual'
+
 // Finds and saves a book's match on a service. Without an id it waits: the native sheet picks the service first.
-export function useMatchPicker({ session, id, name, book, onDone }) {
+export function useMatchPicker({ session, id, name, book, off, onDone }) {
   const [reading] = useLoad(() => (id ? api.candidates(session, id).catch(() => []) : Promise.resolve([])), [session, id], `candidates ${id}`)
   const [q, setQ] = useState(book.title ?? '')
   const [searchError, setSearchError] = useState(null)
@@ -1636,14 +1642,15 @@ export function useMatchPicker({ session, id, name, book, onDone }) {
     else setResults([])
     return () => { latest.current++; saves.current++ }
   }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // pick: a book there, or null to turn syncing this book off, or on again.
   async function choose(pick) {
     const run = ++saves.current
     setBusy(true)
     setFailed(null)
     try {
-      await api.setMatch(session, id, book.document, pick)
+      await (off && !pick ? api.clearMatch(session, id, book.document) : api.setMatch(session, id, book.document, pick))
       notify({
-        title: pick ? `Matched to ${pick.title}` : `${book.title || 'Book'} won't sync to ${name}`,
+        title: pick ? `Matched to ${pick.title}` : off ? `${book.title || 'Book'} syncs to ${name} again` : `${book.title || 'Book'} won't sync to ${name}`,
       })
       onDone()
     } catch (e) {
@@ -1657,11 +1664,11 @@ export function useMatchPicker({ session, id, name, book, onDone }) {
       setBusy(false)
     }
   }
-  return { reading, q, setQ, search, searchError, results, busy, failed, choose }
+  return { reading, q, setQ, search, searchError, results, busy, failed, choose, toggle: off ? 'Sync this book again' : "Don't sync this book" }
 }
 
-export function Picker({ session, id, name, book, onDone }) {
-  const { reading, q, setQ, search, searchError, results, busy, choose } = useMatchPicker({ session, id, name, book, onDone })
+export function Picker({ session, id, name, book, off, onDone }) {
+  const { reading, q, setQ, search, searchError, results, busy, choose, toggle } = useMatchPicker({ session, id, name, book, off, onDone })
   const rows = (list) =>
     list.map((c) => (
       <button
@@ -1712,7 +1719,7 @@ export function Picker({ session, id, name, book, onDone }) {
         </button>
       </form>
       <button type="button" disabled={busy} onClick={() => choose(null)} className="mt-2 w-full py-2 text-sm font-medium text-stone-500">
-        Don&apos;t sync this book
+        {toggle}
       </button>
     </div>
   )

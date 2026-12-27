@@ -7,10 +7,10 @@ import { useNativeButton, useSheet } from '../tabbar.js'
 import { openEpub, spine } from './read.js'
 import { readerState, savedPlace } from './position.js'
 import { usePosition } from './usePosition.js'
-import { boldWordStarts, metrics, restore, visiblePlace } from './layout.js'
+import { boldWordStarts, hideBefore, metrics, restore, visiblePlace } from './layout.js'
 import { bookmarkId, bookmarkSummary, editMark, marks, syncMarks, syncTime } from './annotations.js'
 import { preferences, savePreferences, twoPageSupported, typography, useFonts } from './preferences.jsx'
-import { android, useDisplay, useReadingTime } from './platform.js'
+import { android, useBack, useDisplay, useReadingTime } from './platform.js'
 import Panels from './Panels.jsx'
 import './reader.css'
 
@@ -20,6 +20,7 @@ export default function Reader({ session, file, onClose, onOpen }) {
   const dialog = useRef(null)
   const [book, setBook] = useState(null)
   const [error, setError] = useState('')
+  useBack(!book && onClose)
   useEffect(() => {
     let live = true
     const modal = dialog.current
@@ -117,6 +118,7 @@ function Pages({ book, close }) {
     lastSize.current = info.size
     const position = currentPlace(box, chapter)
     visible.current = position
+    if (android) hideBefore(box)
     // The last contents entry that starts on this page or before it.
     const { right, bottom } = box.getBoundingClientRect()
     const entry = toc.findLast(item => {
@@ -207,6 +209,12 @@ function Pages({ book, close }) {
     const next = index + direction
     if (next >= 0 && next < total) go({ index: next, backward: direction < 0 }, false)
     else if (next === total && current.current) save({ progress: page.progress, percentage: 1 })
+  }
+
+  // Back to the start of the book text, so the next swipe reads the new page.
+  function turnTo(direction) {
+    turn(direction, true)
+    view.current.focus({ preventScroll: true })
   }
 
   function back() {
@@ -338,7 +346,9 @@ function Pages({ book, close }) {
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
       {loading && <p role="status" className="absolute top-1/2 self-center">Loading chapter…</p>}
       {/* Clear of the top buttons: 56px below the safe area, and at least 66px from the top, where iOS puts its buttons in landscape. */}
-      <div className="reader-page-holder flex min-h-0 flex-1" style={{ paddingInline: prefs.margin, paddingTop: `max(${prefs.margin}px, 56px, calc(66px - env(safe-area-inset-top)))`, paddingBottom: 4 }}>
+      <div className="reader-page-holder flex min-h-0 flex-1" style={{ paddingInline: prefs.margin, paddingTop: `max(${prefs.margin}px, 56px, calc(66px - var(--safe-top)))`, paddingBottom: 4 }}>
+        {/* Only for TalkBack, where a swipe goes to the next paragraph instead of turning the page. */}
+        {android && <button className="sr-only" onClick={() => turnTo(-1)}>Previous page</button>}
         <article ref={view} tabIndex={0} aria-label="Book text" lang={book.language || undefined} style={typography(prefs)}
           onScroll={() => {
             const scrolled = () => {
@@ -348,7 +358,13 @@ function Pages({ book, close }) {
             // Continuous scroll saves once the scrolling pauses, not on every frame.
             clearTimeout(scrolling.current?.timer)
             scrolling.current = null
-            if (metrics(view.current).paged) return scrolled()
+            const { paged, offset, size } = metrics(view.current)
+            if (paged) {
+              // TalkBack centers a short text, which can stop between two pages.
+              const page = Math.round(offset / size) * size
+              if (android && Math.abs(page - offset) > 1) view.current.scrollLeft = page
+              return scrolled()
+            }
             const run = () => { scrolling.current = null; scrolled() }
             scrolling.current = { run, timer: setTimeout(run, 200) }
           }}
@@ -358,6 +374,7 @@ function Pages({ book, close }) {
             touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, top: offset <= 0, bottom: offset + size >= extent - 1 }
           }} onTouchEnd={swipe}
           className={`reader-text min-w-0 flex-1 ${prefs.continuous ? 'overflow-y-auto' : 'paged'}`} />
+        {android && <button className="sr-only" onClick={() => turnTo(1)}>Next page</button>}
       </div>
     </div>
     {controls && <div className={`reader-status reader-page-frame pointer-events-none absolute inset-x-0 bottom-0 mx-auto flex items-start gap-3 text-xs text-stone-500 tabular-nums ${spread ? 'reader-spread' : ''}`} style={{ paddingInline: prefs.margin + 12 }}>

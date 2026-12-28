@@ -1,4 +1,10 @@
-import { expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { backfillConnector } from '../src/connectors/fanout.js';
+import { upsertAccount } from '../src/connectors/store.js';
+import { resetEncryptionKeyCache } from '../src/crypto/secrets.js';
 import { migrate, openDatabase, withTransaction } from '../src/db/db.js';
 
 it('upgrades the renamed legacy reading-goals migration without losing targets', () => {
@@ -61,6 +67,50 @@ it('rolls back a failed inner transaction without losing the outer transaction',
       withTransaction(db, () => db.exec('INSERT INTO writes VALUES (3)'));
     });
     expect(db.prepare('SELECT value FROM writes ORDER BY value').all()).toEqual([{ value: 1 }, { value: 3 }]);
+  } finally {
+    db.close();
+  }
+});
+
+it('does not wait for the disk on every commit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crosspoint-db-'));
+  const db = openDatabase(path.join(dir, 'test.db'));
+  try {
+    expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+    expect(db.prepare('PRAGMA synchronous').get()).toEqual({ synchronous: 1 });
+  } finally { db.close(); fs.rmSync(dir, { recursive: true }); }
+});
+
+it('queues a whole library for a service in one commit', () => {
+  vi.stubEnv('TOKEN_ENC_KEY', 'a'.repeat(64));
+  resetEncryptionKeyCache();
+  const db = openDatabase(':memory:');
+  try {
+    migrate(db);
+    db.prepare("INSERT INTO users (id, username, key_hash, created_at) VALUES (1, 'reader', 'test-key', 0)").run();
+    upsertAccount(db, 1, 'kosync', { token: 'test-token' }, 'reader');
+    for (const document of ['a', 'b']) {
+      db.prepare(`INSERT INTO progress (user_id, document, progress, percentage, device, device_id, updated_at)
+        VALUES (1, ?, '', 0.5, 'X4', 'x4', 1)`).run(document);
+    }
+    const queued = () => db.prepare('SELECT COUNT(*) AS n FROM connector_queue').get();
+    // Fail on the second book: the first only disappears again when both share a commit.
+    db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON connector_queue
+      WHEN (SELECT COUNT(*) FROM connector_queue) = 1 BEGIN SELECT RAISE(ABORT, 'stop'); END`);
+    expect(() => backfillConnector(db, 1, 'kosync')).toThrow('stop');
+    expect(queued()).toEqual({ n: 0 });
+    db.exec('DROP TRIGGER fail_second');
+    expect(backfillConnector(db, 1, 'kosync')).toBe(2);
+    expect(queued()).toEqual({ n: 2 });
+  } finally { db.close(); vi.unstubAllEnvs(); resetEncryptionKeyCache(); }
+});
+
+it('finds the articles of a removed feed without reading every article', () => {
+  const db = openDatabase(':memory:');
+  try {
+    migrate(db);
+    const plan = db.prepare('EXPLAIN QUERY PLAN DELETE FROM news_articles WHERE feed_id = ?').all(1);
+    expect(JSON.stringify(plan)).toContain('idx_news_articles_feed');
   } finally {
     db.close();
   }

@@ -9,7 +9,7 @@ import { useNativeButton, useSheet } from '../tabbar.js'
 import { openEpub, spine } from './read.js'
 import { readerState, savedPlace } from './position.js'
 import { usePosition } from './usePosition.js'
-import { boldWordStarts, hideBefore, metrics, pageBox, restore, visiblePlace } from './layout.js'
+import { aimAnchors, boldWordStarts, hideBefore, metrics, pageBox, restore, visiblePlace } from './layout.js'
 import { covers, onPage, pageEdge, paint, passageBox, passageRange, selectedClip, selectedPassage, wholeSelection } from './clippings.js'
 import { ClippingMenu, NoteSheet, changedNote } from './ClippingMenu.jsx'
 import { itemId, bookmarkSummary, editMark, marks, syncMarks, syncTime } from './annotations.js'
@@ -63,6 +63,7 @@ function Pages({ book, close }) {
   const visible = useRef(null)
   const lastOffset = useRef(0)
   const lastSize = useRef(0)
+  const lastHeight = useRef(0)
   // A continuous-scroll save waiting for the scrolling to pause; closing saves it at once, while the text is still there.
   const scrolling = useRef(null)
   useLayoutEffect(() => () => { clearTimeout(scrolling.current?.timer); scrolling.current?.run() }, [])
@@ -123,7 +124,7 @@ function Pages({ book, close }) {
   // Place the current chapter again at the place being read, e.g. after its layout changed.
   function replace(box) {
     // A percentage alone falls on other words in each layout, so then the first words on the page are kept.
-    if (!restore(box, current.current, index, ends, visible.current, undefined, duoPages(box))) visible.current = null
+    if (!restore(box, current.current, index, ends, visible.current, duoPages(box))) visible.current = null
     updatePage()
   }
 
@@ -134,6 +135,7 @@ function Pages({ book, close }) {
     const info = metrics(box)
     lastOffset.current = info.offset
     lastSize.current = info.size
+    lastHeight.current = box.clientHeight
     const position = currentPlace(box, chapter)
     // A new layout keeps the place it was laid out for: the top of its page can be before it, and each fold would go further back.
     if (moved || !visible.current) visible.current = position
@@ -155,7 +157,7 @@ function Pages({ book, close }) {
     const box = view.current
     setLoading(true)
     warn('')
-    const position = visible.current = target.position
+    const position = visible.current = target.fragment ? { fragment: target.fragment } : target.position
     book.chapter(index, prefs).then(async chapter => {
       if (!live) return chapter.dispose()
       current.current = chapter
@@ -163,16 +165,20 @@ function Pages({ book, close }) {
       box.replaceChildren(chapter.content)
       const readable = chapter.nodes.filter(entry => !entry.node.parentElement.closest('[style*="display: none"]'))
       if (prefs.focus) boldWordStarts(readable)
+      aimAnchors(box, chapter)
       box.getBoundingClientRect()
       await document.fonts.ready
       if (!live) return
       chapter.readable = readable
-      if (!restore(box, chapter, index, ends, position, target.fragment, duoPages(box))) visible.current = null
+      const found = restore(box, chapter, index, ends, position, duoPages(box))
       if (target.backward) {
         box.scrollTop = box.scrollHeight
         box.scrollLeft = box.scrollWidth
       }
+      visible.current = null
       updatePage(target.moved)
+      // A heading or bookmark can be further down the page than its first words. A new layout keeps what was jumped to.
+      if (found) visible.current = position
       setLoading(false)
     }).catch(e => { if (live) { warn(e.message); setLoading(false) } })
     return () => {
@@ -495,7 +501,7 @@ function Pages({ book, close }) {
 
   function change(next) {
     setPrefs(savePreferences(prefs, next, state.key))
-    setTarget({ index, position: place.current || target.position })
+    setTarget({ index, position: visible.current ?? place.current })
   }
 
   async function manual() {
@@ -676,7 +682,8 @@ function Pages({ book, close }) {
           onScroll={() => {
             const scrolled = () => {
               const { offset, size, extent } = metrics(view.current)
-              if (!loading && !conflict && current.current?.readable && size === lastSize.current && offset >= 0 && offset + size <= extent + 1 && offset !== lastOffset.current) updatePage(true)
+              // A resize can scroll the page before it is placed again; that is not a page turn.
+              if (!loading && !conflict && current.current?.readable && size === lastSize.current && view.current.clientHeight === lastHeight.current && offset >= 0 && offset + size <= extent + 1 && offset !== lastOffset.current) updatePage(true)
             }
             // Continuous scroll saves once the scrolling pauses, not on every frame.
             clearTimeout(scrolling.current?.timer)

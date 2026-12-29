@@ -36,9 +36,16 @@ if (location.search === '?anchors') {
   const entry = (label, id = '') => `<navPoint><navLabel><text>${label}</text></navLabel><content src="text/page.xhtml${id}"/></navPoint>`
   zip.file('OPS/toc.ncx', `<ncx><navMap>${entry('Chapter one')}${entry('Chapter two', '#two')}${entry('Chapter three', '#end')}</navMap></ncx>`)
 }
-if (location.search === '?hidden-marks') {
+if (location.search === '?hidden-marks' || location.search === '?tiny-marks') {
   const text = await zip.file('OPS/text/page.xhtml').async('string')
-  zip.file('OPS/text/page.xhtml', text.replaceAll('Here is', '<span style="display:none">Page 7</span>Here is'))
+  zip.file('OPS/text/page.xhtml', text.replaceAll('Here is', `<span style="${location.search === '?tiny-marks' ? 'font-size:0' : 'display:none'}">Page 7</span>Here is`))
+}
+if (location.search === '?indented') { // as in many books: the lines of a paragraph are indented in the file
+  const text = await zip.file('OPS/text/page.xhtml').async('string')
+  const lines = Array.from({ length: 20 }, (_, i) => `Line ${i + 1} of the text goes on\n          in the file.`).join('\n          ')
+  zip.file('OPS/text/page.xhtml', text.replace(/(<p>Words to read[^<]*<\/p>)+/, `<p>\n          ${lines}\n        </p>`.repeat(12) +
+    '<div class="plate"><img src="../images/cover.png" alt="Plate"/></div>\n<p class="last">\n          After the plate.\n        </p>')
+    .replace('</style>', '.plate, .last { page-break-before: always }</style>'))
 }
 if (location.search === '?uneven') { // short lines fill the first pages with few characters
   const text = await zip.file('OPS/text/page.xhtml').async('string')
@@ -54,6 +61,18 @@ if (location.search === '?illustration') {
 if (location.search === '?assets') {
   zip.file('OPS/images/map.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="green"/></svg>')
   zip.file('OPS/text/cover.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body dir="rtl"><section dir="rtl"><p>Right to left</p><img id="map" src="../images/map.svg" alt="Map"/></section></body></html>')
+}
+if (location.search === '?drawing') {
+  zip.file('OPS/fonts/book.otf', await (await fetch(new URL('../src/epub/fonts/open_dyslexic_bold.otf', import.meta.url))).arrayBuffer())
+  zip.file('OPS/text/cover.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>@font-face { font-family: Book; src: url(../fonts/book.otf) } .map .sea { fill: rgb(0, 0, 255) } .wave { width: 50px }</style></head><body><p>Before</p>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" onload="window.leaked = true"><title>Tide chart</title>
+<style>@import url(https://invalid.example/style.css); path { fill: rgb(0, 128, 0) }</style><script>window.leaked = true</script>
+<path d="M0 0H200V100H0z"/><use href="https://invalid.example/shape.svg#a"/><image href="https://invalid.example/scan.png" width="9" height="9"/>
+<image href="../images/cover.png" width="20" height="20"/><a href="page.xhtml"><text x="60" y="60" font-size="30" font-family="Book">Harbor</text></a></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="1000" aria-label="Wide"><path d="M0 0H4000V1000H0z"/></svg>
+<div class="map"><svg xmlns="http://www.w3.org/2000/svg" height="30" viewBox="0 0 20 10" aria-label="Sea"><path class="sea" d="M0 0H20V10H0z"/></svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 30"><g transform="translate(10)"><rect class="wave" height="2"/><text style="transform: translate(10px); font-family: Book" y="20" font-size="12">
+  High <tspan display="none">low</tspan>  <tspan x="60 53 46 39">tide</tspan></text></g></svg></div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 30"><path d="M0 0h9"/><foreignObject width="200" height="30"><p xmlns="http://www.w3.org/1999/xhtml">Anchorage</p></foreignObject></svg><p>After</p></body></html>`)
 }
 if (location.search === '?table') {
   zip.file('OPS/text/cover.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body><table><caption>Tides</caption><thead><tr><th>Day</th><th>High</th></tr></thead><tbody><tr><td>Monday</td><td>6:12</td></tr></tbody></table></body></html>')

@@ -160,9 +160,9 @@ for (const [name, query, closed, open] of [
   } else {
     // In large text a page can begin inside a paragraph. In smaller text those words are further down the page.
     await click('Appearance')
-    await resizeText(page, '30')
+    await resizeText(page, '40')
     await click('Close')
-    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowRight')
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight')
     const { progress } = await guestPlace(page)
     expect(progress).toMatch(/\.[1-9]\d*$/)
     target = () => placeBox(book, progress)
@@ -320,6 +320,66 @@ test('the page after a place that is only a percentage is past that percentage',
   }
 })
 
+for (const [name, query] of [['text with a font size of 0', '?tiny-marks'], ['indented lines in the file', '?indented']]) for (const continuous of [false, true]) {
+  test(`saves the first words on the page with ${name}, ${continuous ? 'scrolling' : 'by pages'}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const book = await openReader(page, { query, prefs: { continuous } })
+    await openChapter(page)
+    // The page is placed once more right after its chapter has loaded.
+    await page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
+    let progress = (await guestPlace(page))?.progress
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(async () => (await guestPlace(page))?.progress).not.toBe(progress)
+      progress = (await guestPlace(page)).progress
+      // The first letter on the page is at the saved place, or after the spaces there.
+      expect(await book.evaluate((el, progress) => {
+        const [, p, text, offset] = progress.match(/\/p\[(\d+)\]\/text\(\)\[(\d+)\]\.(\d+)$/) ?? []
+        if (!p) return progress
+        const saved = [...el.querySelectorAll('p')[p - 1].childNodes].filter(node => node.nodeType === Node.TEXT_NODE)[text - 1]
+        const paged = el.classList.contains('paged'), box = el.getBoundingClientRect(), range = document.createRange()
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) for (const { index } of walker.currentNode.data.matchAll(/\S/g)) {
+          range.setStart(walker.currentNode, index)
+          range.setEnd(walker.currentNode, index + 1)
+          const rect = range.getBoundingClientRect()
+          if (!rect.width && !rect.height || (paged ? rect.left < box.left - 1 : rect.bottom <= box.top)) continue
+          const right = walker.currentNode === saved && index === +offset + saved.data.slice(offset).search(/\S/)
+          return right ? 'right' : `${progress} instead of ${index} in "${walker.currentNode.data.trim()}"`
+        }
+      }, progress)).toBe('right')
+    }
+  })
+}
+
+test('opens a place saved at a space the browser leaves out', async ({ page }) => {
+  const book = await openReader(page, { query: '?indented' })
+  await openChapter(page)
+  await tap(book)
+  const line = '/body/DocFragment[2]/body/p[10]/text()[1].'
+  await reopenAt(page, { progress: line + 40, percentage: .3 }) // in the indent of the second line
+  await expect(book.locator('p').nth(9)).toBeAttached()
+  await expect.poll(async () => { const { x, width } = await placeBox(book, line + 48); return x >= 0 && x < width }).toBe(true)
+})
+
+// Unlike the spaces inside a text, those at its start and end have a box in WebKit.
+for (const focus of [false, true]) test(`keeps the places around the spaces at the start and end of a text${focus ? ' with Focus Reading' : ''}`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const book = await openReader(page, { query: '?indented', prefs: { focus } })
+  await openChapter(page)
+  await tap(book)
+  const body = '/body/DocFragment[2]/body', progress = async () => (await guestPlace(page))?.progress
+  await reopenAt(page, { progress: body + '/p[13]/text()[1].1215', percentage: 0 }) // in the last spaces, which start at 1211
+  await expect(book.getByRole('img', { name: 'Plate' })).toBeAttached()
+  await expect(page.getByText('Loading chapter…')).toBeHidden()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(progress).toBe(body + '/div[1]/img[1]')
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(progress).toBe(body + '/p[14]/text()[1].0')
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(progress).toBe(body + '/div[1]/img[1]')
+})
+
 test('opens a place saved inside hidden text at its percentage', async ({ page }) => {
   const book = await openReader(page, { query: '?hidden' })
   await openChapter(page)
@@ -353,12 +413,30 @@ test('keeps reader panels clear of a side status rail', async ({ page }) => {
 
 test('uses the full width of a closed Duo, and keeps the side free on its open screen', async ({ browser }) => {
   const { context, page } = await openDuo(browser)
-  await page.evaluate(() => document.documentElement.style.setProperty('--native-inset-right', '84px'))
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-right', '84px')
+    document.documentElement.style.setProperty('--native-inset-right', '84px')
+  })
   const dialog = page.getByRole('dialog', { name: 'EPUB reader' })
   await page.setViewportSize({ width: 951, height: 669 })
   await expect(dialog).toHaveCSS('padding-right', '84px')
+  // Turned to portrait: the web view's safe area is gone, the hidden tab bar still reports the old one.
+  await page.evaluate(() => document.documentElement.style.setProperty('--safe-right', '0px'))
+  await page.setViewportSize({ width: 669, height: 951 })
+  await expect(dialog).toHaveCSS('padding-right', '0px')
+  await page.evaluate(() => document.documentElement.style.setProperty('--safe-right', '84px'))
   await page.setViewportSize({ width: 466, height: 678 })
   await expect(dialog).toHaveCSS('padding-right', '0px')
+  // The native buttons are at the top. The text starts at the same place below them, whatever safe area iOS reports.
+  for (const top of ['0px', '84px']) {
+    await page.evaluate(top => document.documentElement.style.setProperty('--safe-top', top), top)
+    await expect(dialog).toHaveCSS('padding-top', '28px')
+    await expect(dialog.locator('.reader-duo')).toHaveCSS('padding-top', '56px')
+  }
+  // Turned right, the camera is at the bottom: the text ends above it.
+  await page.evaluate(() => document.documentElement.style.setProperty('--safe-bottom', '84px'))
+  await page.setViewportSize({ width: 678, height: 466 })
+  await expect(dialog).toHaveCSS('padding-bottom', '72px')
   await context.close()
 })
 
@@ -559,6 +637,114 @@ test('turns pages on macOS by tap and swipe despite an old disabled-touch prefer
   await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBeGreaterThan(afterTap)
 })
 
+// Opens the last chapter in continuous scroll, with helpers in the page: touch(type, y), and pull(distance) past the end or start.
+async function openPulled(page) {
+  await page.addInitScript(() => {
+    const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    window.touch = (type, clientY) => document.querySelector('article').dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { [type === 'touchstart' ? 'touches' : 'changedTouches']: [{ clientX: 200, clientY }] }))
+    // Like iOS, the offset is out of range until the page is scrolled or the bounce ends.
+    window.bounce = (distance, run) => {
+      const el = document.querySelector('article'), offset = el.scrollTop + distance
+      Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => offset, set(value) { delete el.scrollTop; native.set.call(el, value) } })
+      run()
+      delete el.scrollTop
+    }
+    window.pull = distance => {
+      const el = document.querySelector('article')
+      el.scrollTop = distance > 0 ? el.scrollHeight : 0
+      touch('touchstart', 400)
+      bounce(distance, () => touch('touchend', 400 - distance))
+    }
+  })
+  const book = await openReader(page, { prefs: { continuous: true } })
+  await openChapter(page)
+  await settled(page)
+  return { book, heading: book.getByRole('heading', { name: 'Chapter one' }), cover: book.locator('img[src^="blob:"]').first() }
+}
+// The page is placed once more right after its chapter has loaded.
+const settled = page => page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
+const loaded = async (page, first) => {
+  await expect(first).toBeInViewport()
+  await expect(page.getByText('Loading chapter…')).toBeHidden()
+  await settled(page)
+}
+
+test('opens the chapter past the end or start of a continuous scroll when the text is pulled and bounces', async ({ page }) => {
+  const { book, heading, cover } = await openPulled(page)
+  await page.evaluate(() => pull(-80))
+  await loaded(page, cover)
+  // Nothing comes before the first chapter.
+  await page.evaluate(() => pull(-80))
+  await page.waitForTimeout(300)
+  await loaded(page, cover)
+  await page.evaluate(() => pull(80))
+  await loaded(page, heading)
+  // A page turn into the chapter during the bounce stays in it.
+  await page.evaluate(() => bounce(-80, () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))))
+  expect(await book.evaluate(el => el.scrollTop)).toBeGreaterThan(400)
+  await expect(heading).toBeAttached()
+})
+
+test('opens the next chapter where the browser scrolls further than its rounded heights', async ({ page }) => {
+  const { heading, cover, book } = await openPulled(page)
+  await page.evaluate(() => pull(-80))
+  await loaded(page, cover)
+  // Chromium does at some pixel ratios, such as a zoom of 110%.
+  await book.evaluate(el => {
+    const height = el.scrollHeight
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height - 2 })
+    el.scrollTop = height
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
+    delete el.scrollHeight
+  })
+  await loaded(page, heading)
+})
+
+for (const [name, finish] of [['pull', () => pull(80)], ['key', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))]]) {
+  test(`keeps a book finished with a ${name} right after scrolling to its end`, async ({ page }) => {
+    const { book } = await openPulled(page)
+    await book.evaluate(async el => {
+      el.scrollTop = el.scrollHeight
+      for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame)
+    })
+    await page.evaluate(finish)
+    await page.waitForTimeout(400) // the scroll is saved after 200 ms
+    const { progress, percentage } = await guestPlace(page)
+    expect(percentage).toBe(1)
+    expect(Number(progress.match(/\/p\[(\d+)\]/)[1])).toBeGreaterThan(30)
+    // Reading on from an earlier place still counts.
+    await book.evaluate(el => { el.scrollTop = 0 })
+    await expect.poll(async () => (await guestPlace(page)).percentage).toBeLessThan(1)
+  })
+}
+
+for (const lift of ['flick', 'tap']) test(`opens a chapter at its start when a ${lift} begins while it loads`, async ({ page }) => {
+  const { book, heading, cover } = await openPulled(page)
+  await page.evaluate(() => pull(-80))
+  await loaded(page, cover)
+  const empty = await book.evaluate(el => new Promise(resolve => {
+    new MutationObserver((_, observer) => {
+      if (![...document.querySelectorAll('[role=status]')].some(status => status.textContent === 'Loading chapter…')) return
+      observer.disconnect()
+      touch('touchstart', 400)
+      resolve(!el.childNodes.length)
+    }).observe(document.body, { childList: true, subtree: true })
+    pull(80)
+  }))
+  expect(empty).toBe(true)
+  await loaded(page, heading)
+  await book.evaluate((el, lift) => {
+    touch('touchend', lift === 'flick' ? 300 : 400)
+    const { right, top } = el.getBoundingClientRect()
+    if (lift === 'tap') el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: right - 10, clientY: top + 300 }))
+  }, lift)
+  await page.waitForTimeout(300)
+  await expect(heading).toBeInViewport()
+  // A mouse click after it turns the page.
+  await tap(book)
+  await expect.poll(() => book.evaluate(el => el.scrollTop)).toBeGreaterThan(400)
+})
+
 test('shows the chapter and page line at the bottom while reader controls are visible', async ({ page }) => {
   const book = await openReader(page)
   const reader = page.getByRole('dialog')
@@ -653,6 +839,63 @@ test('renders EPUB SVG illustrations and right-to-left chapter direction', async
   const book = await openReader(page, { query: '?assets' })
   await expect(book.locator('[dir="rtl"]')).toHaveCount(2)
   await expect(book.getByRole('img', { name: 'Map' })).toHaveAttribute('src', /^blob:/)
+})
+
+test('shows a drawing in the page without running or loading anything from it', async ({ page }) => {
+  const outside = []
+  page.on('request', r => { if (r.url().includes('invalid.example/s')) outside.push(r.url()) })
+  const book = await openReader(page, { query: '?drawing' })
+  const look = name => book.getByRole('img', { name }).evaluate(svg => {
+    const { width, height } = svg.getBoundingClientRect()
+    return { fill: getComputedStyle(svg.querySelector('path')).fill, width, shape: width / height, line: svg.parentElement.getBoundingClientRect().width }
+  })
+  const chart = await look('Tide chart')
+  expect(chart.fill).toBe('rgb(0, 128, 0)')
+  expect(chart.shape).toBeCloseTo(2, 1)
+  expect(chart.width).toBeCloseTo(chart.line, 0)
+  await expect(book.locator('svg image').last()).toHaveAttribute('href', /^blob:/)
+  const wide = await look('Wide')
+  expect(wide.shape).toBeCloseTo(4, 1)
+  expect(wide.width).toBeCloseTo(wide.line, 0)
+  // Colored by the book's stylesheet, and only its height is given.
+  expect(await look('Sea')).toMatchObject({ fill: 'rgb(0, 0, 255)', width: 60 })
+  expect(await book.locator('svg rect').evaluate(wave => wave.getBBox().width)).toBe(50)
+  // The book's own font.
+  for (const text of await book.locator('svg text').all()) await expect(text).toHaveCSS('font-family', /^"?epub-\d+"?$/)
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+  await expect(book.locator('svg').first()).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  expect(await page.evaluate(() => window.leaked)).toBeUndefined()
+  expect(outside).toEqual([])
+  // Clipped words in a drawing are marked in it.
+  await selectWords(book, 'tide')
+  await page.getByRole('button', { name: 'Add clipping' }).click()
+  await expect(book.locator('.reader-mark')).toHaveCount(1)
+  const [words, mark] = await book.evaluate(el => ['svg tspan', '.reader-mark'].map(part => {
+    const { x, y, width, height } = [...el.querySelectorAll(part)].at(-1).getBoundingClientRect()
+    return [x, y, width, height]
+  }))
+  words.forEach((side, i) => expect(Math.abs(side - mark[i])).toBeLessThan(2))
+  await page.mouse.click(mark[0] + mark[2] / 2, mark[1] + mark[3] / 2)
+  await expect(page.getByRole('button', { name: 'Remove clipping' })).toBeVisible()
+  await page.getByRole('button', { name: 'Close menu' }).click()
+  // A passage from a drawing into the page covers its first drawn letter, also where WebKit places that wrong.
+  expect(await book.evaluate(async el => {
+    const { covers } = await import('/src/epub/clippings.js')
+    const text = [...el.querySelectorAll('svg text')].at(-1), range = document.createRange()
+    range.setStart(text.firstChild, text.firstChild.data.indexOf('High'))
+    range.setEndAfter(el.querySelector('svg p'))
+    const { x, y, height } = text.getBoundingClientRect()
+    return covers(range, x + 3, y + height / 2)
+  })).toBe(true)
+  // Page text placed in a drawing can be clipped and opened again.
+  await selectWords(book, 'Anchorage')
+  await page.getByRole('button', { name: 'Add clipping' }).click()
+  await book.locator('svg p').click()
+  await expect(page.getByRole('button', { name: 'Remove clipping' })).toBeVisible()
+  await page.getByRole('button', { name: 'Close menu' }).click()
+  // A link in a drawing opens its page.
+  await book.locator('svg a').click()
+  await expect(book.getByRole('heading', { name: 'Chapter one' })).toBeVisible()
 })
 
 test('keeps table rows, headers and captions as a table', async ({ page }) => {

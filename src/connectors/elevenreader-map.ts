@@ -3,7 +3,7 @@ import type { Node, Element } from '@xmldom/xmldom';
 import { parseHTML } from 'linkedom';
 import { epubBodies, loadEpubMap } from './bookfusion-epub.js';
 import { compareXPointers } from '../models/xpointer.js';
-import { getMatch, latestProgress } from './store.js';
+import { getMatch } from './store.js';
 import type { ConnectorContext } from './types.js';
 
 // Each row is an EPUB text node, then pairs of codepoint and ElevenReader
@@ -211,16 +211,15 @@ export function wordAt(map: ReadingMap, offset: number) {
 
 // A known word outranks a page fraction. Leave the decision to the normal
 // percentage comparison when the map cannot locate both positions.
-export function mappedProgress(ctx: ConnectorContext, id: string, offset: number, length: number) {
-  const map = readingMap(ctx, id, length);
+export function mappedProgress(map: ReadingMap | undefined, offset: number,
+  local: { percentage: number; progress: string; device_id: string } | null) {
   if (!map) return;
   const word = wordAt(map, offset);
   const progress = word?.path;
-  const local = latestProgress(ctx.db, ctx.userId, map.document);
   if (!local || local.percentage === 1) return { progress };
   if (local.device_id === 'elevenreader') {
     // Upgrade a borrowed page after import without moving the audio.
-    const upgrade = progress && progress !== local.progress && offset / length === local.percentage;
+    const upgrade = progress && progress !== local.progress && offset / map.length === local.percentage;
     return { progress, further: upgrade ? true : undefined };
   }
   const at = wordOffset(map, local.progress);

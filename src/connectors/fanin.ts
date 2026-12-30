@@ -68,9 +68,9 @@ export async function pollConnector(
     const current = latestProgress(db, userId, document);
     // Precise positions settled by a source can preserve real observation time
     // and the unrounded fraction, including a confirmed backward move.
-    const forward = ch.precise && (ch.furthestReadOnly || ch.observedMove);
-    const dated = exact || forward || connectorId === 'bookorbit' || (connectorId === 'readwise-reader' && options.firstContact);
-    const pct = exact || forward ? ch.percentage : ch.finished || ch.percentage >= 0.999 ? 1 : ch.percentage;
+    const settled = ch.precise && (ch.furthestReadOnly || ch.observedMove);
+    const dated = exact || settled || connectorId === 'bookorbit' || (connectorId === 'readwise-reader' && options.firstContact);
+    const pct = exact || settled ? ch.percentage : ch.finished || ch.percentage >= 0.999 ? 1 : ch.percentage;
     let updatedAt = dated ? Math.floor(ch.updatedAtMs / 1000) : nowSeconds();
     // Audiobookshelf follows the rule readers have (writeDeviceProgress): the furthest place wins, whatever its time.
     const furthest = connectorId === 'audiobookshelf';
@@ -81,8 +81,8 @@ export async function pollConnector(
     if (!dated && options.positionOnly && !furthest) return 0; // can't be ordered against the queued push
     // First contact reads from the start, so keep the usual "newer than ours" rule for undated changes.
     if (!dated && options.firstContact && !furthest && current && ch.updatedAtMs <= current.updated_at * 1000) return 0;
-    if (forward && current && updatedAt < current.updated_at) return 0;
-    if (dated && !forward && current && updatedAt <= current.updated_at) {
+    if (settled && current && updatedAt < current.updated_at) return 0;
+    if (dated && !settled && current && updatedAt <= current.updated_at) {
       // A book the service has already read further: its place wins, stamped newest for devices
       // to pick up, instead of a fresh device's page 1 overwriting it.
       if (!furthest && (!options.firstContact || !(ch.further ?? pct > current.percentage + ECHO_EPSILON))) return 0;
@@ -92,13 +92,13 @@ export async function pollConnector(
     // be further ahead even if the reader reports the end of its page.
     if (ch.furthestReadOnly && current && !(ch.further ?? pct > current.percentage)) return 0;
     // A repeat of the listening offset must not undo a later reader paragraph.
-    if (forward && !ch.observedMove && !exact && current && current.device_id !== connectorId && pct > current.percentage) {
+    if (settled && !ch.observedMove && !exact && current && current.device_id !== connectorId && pct > current.percentage) {
       const prior = db.prepare('SELECT percentage, progress FROM progress WHERE user_id = ? AND document = ? AND device_id = ?')
         .get(userId, document, connectorId) as { percentage: number; progress: string } | undefined;
       if (prior && pct <= prior.percentage && (compareXPointers(current.progress, prior.progress) ?? 0) > 0) return 0;
     }
     const echoWindow = exact ? 0.000001 : ch.precise ? PRECISE_ECHO_EPSILON : ECHO_EPSILON;
-    const samePosition = !forward && current && Math.abs(current.percentage - pct) < echoWindow &&
+    const samePosition = !settled && current && Math.abs(current.percentage - pct) < echoWindow &&
       (!exact || current.progress.replace(/\[1\]/g, '') === ch.progress!.replace(/\[1\]/g, ''));
     if (samePosition && !exact) return 0;
     // Percentage-only providers use recorded samples; exact providers never borrow a stale page.
@@ -107,7 +107,7 @@ export async function pollConnector(
     const borrow = !exact && (!ch.precise || hasPathOnlyReader(db, userId, document));
     const sample = borrow ? nearestProgressSample(db, userId, document, pct) : null;
     // A higher listening fraction can still resolve to an earlier borrowed page.
-    if (forward && !ch.observedMove && current && sample && (compareXPointers(sample.progress, current.progress) ?? 0) < 0) return 0;
+    if (settled && !ch.observedMove && current && sample && (compareXPointers(sample.progress, current.progress) ?? 0) < 0) return 0;
     const progress = ch.progress ?? sample?.progress ?? `${connectorId}:${Math.round(pct * 1_000_000)}`;
     const position = sample?.position ?? null;
     upsertProgress(db, {
@@ -142,7 +142,7 @@ export async function pollConnector(
         if (!freshAccount?.enabled || freshAccount.cred_enc !== account.cred_enc || freshAccount.status !== 'ok') break;
         const freshMatch = getMatch(db, userId, connectorId, match.document);
         // A KOSync position without a time must not undo one of ours that is still on its way there.
-        if (change?.furthestReadOnly && !change.precise && !options.firstContact && (waitedBefore || waiting())) continue;
+        if (change?.furthestReadOnly && !options.firstContact && (waitedBefore || waiting())) continue;
         if (change && freshMatch?.external_id === match.external_id && freshMatch.source === match.source) {
           applied += apply(change, match.document,
             () => conn.progressStored?.(pulled, change, { db, userId, document: match.document }));

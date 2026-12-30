@@ -1,4 +1,26 @@
-# crosspoint-sync
+# CrossPoint Sync – ElevenReader Edition
+
+An unofficial community fork of [CrossPoint Sync](https://github.com/crosspoint-reader/crosspoint-sync)
+that adds ElevenReader integration to the original self-hosted reading sync server.
+The upstream hosted service is separate and does not include this connector.
+
+## ElevenReader fork
+
+### What this fork adds
+
+- **Bidirectional ElevenReader synchronization:** continue listening where you stopped reading, and vice versa.
+- **Optional word-level EPUB alignment:** map ElevenReader character offsets to EPUB XPointer positions when the editions match; fall back to percentages otherwise.
+- **Rewind support:** intentional backward navigation after the first position agreement.
+- **Synchronization safeguards:** protect against stale positions, sync loops and accidental resets as far as the provider API permits.
+- **Tested upstream updates:** hourly checks and versioned Docker images for linux/amd64, published after tests and a container smoke test.
+
+Image: `ghcr.io/sylverrat/crosspoint-sync:elevenreader`.
+
+See the [ElevenReader guide](docs/ELEVENREADER.md) for linking, matching, EPUB alignment,
+sync behavior, migration and rollback. This unofficial integration uses undocumented
+provider endpoints, which may change.
+
+## About CrossPoint Sync
 
 A free KOReader sync server with highlights, reading stats and a phone app. Sync reading progress,
 highlights and stats from [KOReader](https://koreader.rocks) on Kobo, Kindle, PocketBook, Boox and Android,
@@ -21,7 +43,6 @@ it also sends books, fonts, sleep screens and plugins over Wi-Fi.
 - **Server-side service connectors.** Link services such as Hardcover, Micro.blog, Audiobookshelf, Jellyfin, BookOrbit, Readwise Reader, Readwise Books, Seekquel, Screvi, and Readest once; readers continue speaking standard KOSync while the server updates external reading state.
 - **Readwise Reader progress.** Link **Readwise** in Settings, turn on **Readwise Reader**, sync a book from your device, and check its match under the book’s **Connected services** (you can select the matching Reader document manually; only EPUB documents in Reader are matched). Your place in the book syncs both ways, or just the percentage when Reader can't share the EPUB; finishing on your device also archives the Reader document. Clippings are added as highlights on the matched Reader document, so they land in the same Readwise book as highlights made in Reader. Clippings on a book with no Reader match still reach Readwise, as a separate book; choose **Don't sync this book** to keep them out. **Sync now** queues eligible local books, not your entire Reader library. Library files and Reader highlights are not imported. Position matching across readers is approximate, and Reader’s API cannot update PDF reading positions. Newer Reader updates are preserved; use the book’s **Sync now** to pull them.
 - **Readwise Books sessions.** Link **Readwise** in Settings and turn on **Readwise Books** to record your reading sessions there, from that day on. Supports CrossPoint 2.1, CrossInk and KOReader with the CrossPoint Sync plugin. KOReader page timers are grouped into sessions using the same rules as firmware sessions. They arrive about 15 minutes after your reader syncs. Posting them to your Readwise Books feed is off by default.
-- **ElevenReader (unofficial beta).** [Link your own ElevenReader session](docs/API.md#elevenreader-beta) to sync positions in both directions, including rewinds after the first agreement. Choose **Sync now** after linking to match existing books.
 - **BookOrbit on demand.** Reader progress requests fetch the matched book’s latest progress and highlights, and sync its bookmarks both ways. On a book’s page, **Connected services → BookOrbit → Sync now** pulls before queueing outbound updates and refreshes that book’s reading history. BookOrbit has no periodic polling; reading-session uploads trigger delivery directly.
 - **Lossless CrossPoint sync.** An extended API carries the full CrossPoint position (spine,
   paragraph, anchor, page hints), not just a lossy xpath + percentage.
@@ -415,35 +436,3 @@ Plugin releases are published from the
 [crosspoint-koreader-plugin](https://github.com/crosspoint-reader/crosspoint-koreader-plugin)
 repository. Versions up to 0.2.12 were previously released here as `koreader-v*`
 and are mirrored there with identical ZIPs.
-
-## ElevenReader fork
-
-The default `elevenreader` branch contains the connector and optional EPUB
-alignment. The update workflow merges upstream directly; no local mirror branch
-or server-side updater is required.
-
-For an existing Docker Compose installation, change only the service's image to
-`ghcr.io/sylverrat/crosspoint-sync:elevenreader` (linux/amd64). Keep the existing
-environment, data volume or bind mount, and especially the original
-`TOKEN_ENC_KEY`. Before the first switch, stop the service and back up the
-entire data directory (including any SQLite WAL files), Compose configuration
-and encryption key securely. The portable account JSON export omits connector
-credentials, matches and EPUB maps; it is not a full backup. Never use
-`docker compose down -v`.
-
-The workflow checks upstream hourly, skips testing and building when both
-published tags already match the merged revision, and otherwise tests the
-server and web app, builds and smoke-tests the image before publishing.
-Conflicts or failed checks leave the last published image available. Check
-[Actions](https://github.com/SylverRat/crosspoint-sync/actions/workflows/elevenreader.yml)
-if an update fails; resolve conflicts manually and rerun after fixing them.
-GitHub may suspend scheduled runs after prolonged repository inactivity.
-
-For rollback, record the currently running image digest before updating.
-Pin a known-good digest (or the corresponding `elevenreader-<commit SHA>` tag)
-in Compose and recreate the service. If a newer version migrated the database,
-stop the service and restore the matching pre-update data backup and key
-before starting the older image. A rollback to a backup can lose subsequent
-reading activity. Pause any automatic updater while rolling back.
-
-See [EPUB alignment](docs/API.md#elevenreader-beta) for optional word-level mapping.

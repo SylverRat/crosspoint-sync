@@ -97,6 +97,47 @@ async function mapped(offset: number) {
   return { ...f, map };
 }
 
+it('loads the same EPUB alignment only once per pull or push', async () => {
+  const f = await mapped(4600);
+  await f.put(0.502, start);
+  const ctx = { db: f.db, userId: f.id, document: DOC };
+  // Each persisted map read touches used_at, even within the same second.
+  f.db.exec(`CREATE TEMP TABLE map_loads (n INTEGER);
+    CREATE TEMP TRIGGER count_map_load AFTER UPDATE OF used_at ON main.epub_maps
+    BEGIN INSERT INTO map_loads VALUES (1); END;`);
+  const count = () => f.db.prepare('SELECT COUNT(*) AS n FROM map_loads').get()!.n;
+  const cred = decryptCredential(getAccount(f.db, f.id, 'elevenreader')!, f.db);
+  expect(await connector.pullProgress!(cred, match, f.http, 0, ctx)).toBeNull();
+  expect(count()).toBe(1);
+  f.db.exec('DELETE FROM map_loads');
+  const current = latestProgress(f.db, f.id, DOC)!;
+  expect(await connector.push(cred, match, {
+    kind: 'progress', document: DOC, percentage: current.percentage,
+    progress: current.progress, timestamp: current.updated_at,
+  }, f.http, ctx)).toEqual({ ok: true });
+  expect(count()).toBe(1);
+  expect(f.patches).toEqual([{ last_listened_char_offset: 5000, marked_as_unread: false }]);
+  f.db.close();
+});
+
+it('shows the same canonical position on the public profile and sync API', async () => {
+  const { app, db } = makeTestApp();
+  const { username, headers } = await registerUser(app);
+  const { id } = db.prepare('SELECT id FROM users WHERE username=?').get(username) as { id: number };
+  await app.request('/api/v1/documents', { method: 'PUT', headers,
+    body: JSON.stringify({ items: [{ document: DOC, title: 'Mapped book' }] }) });
+  const put = db.prepare('INSERT INTO progress (user_id, document, device_id, percentage, progress, updated_at, change_seq) VALUES (?, ?, ?, ?, ?, 100, ?)');
+  put.run(id, DOC, 'elevenreader', 0.8, 'elevenreader:800000', 10);
+  put.run(id, DOC, 'reader-z', 0.4, 'page', 11);
+  const { slug } = await (await app.request('/api/v1/profile', { method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true }) })).json() as { slug: string };
+  expect(latestPercentage(db, id, DOC)).toBe(0.4);
+  expect(await (await app.request('/syncs/progress/' + DOC, { headers })).json()).toMatchObject({ percentage: 0.4 });
+  const profile = await (await app.request('/u/' + slug, { headers: { accept: 'application/json' } })).json();
+  expect(profile.reading).toEqual([expect.objectContaining({ title: 'Mapped book', percentage: 0.4 })]);
+  db.close();
+});
+
 it('renews an expired session while downloading the alignment text', async () => {
   const f = provider(5000);
   let downloads = 0;

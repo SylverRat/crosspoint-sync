@@ -991,55 +991,9 @@ service before storing; returns `400` if rejected. `{"id": "hardcover", "linked"
 
 #### ElevenReader (beta)
 
-Use the link form in Settings or send `{"credential":{"token":"<Firebase refresh token>"}}`
-to `PUT /api/v1/connectors/elevenreader`. This unofficial integration uses your
-ElevenReader web session. The token grants account access. Use HTTPS on a
-trusted server, keep the token out of logs and unlink before switching accounts.
-
-Choose **Sync now** to match existing books by title and author. For duplicate
-uploads, pick the right read ID under **Connected services** on the book.
-A reader can also supply `metadata.elevenreader_id`.
-
-The server checks matched books hourly and when a reader requests progress.
-The first sync keeps the furthest position. After both sides agree, a change
-on one side (including a rewind or explicit zero) follows that side. The
-last agreement is saved per match and is cleared on relink or rematch; a
-changed text length requires a new agreement. If both sides moved, the
-further position wins. A new reader opening at the cover or a known reader
-replaying its previous place cannot reset the listening position. An active
-reader or a known reader making a distinguishable backward move can rewind.
-Avoid simultaneous playback and sync: ElevenReader has no reliable position
-timestamp or atomic compare-and-set API. Identical replays without a client
-timestamp cannot always be distinguished from actual navigation.
-
-Progress is converted between the reader's percentage and ElevenReader's
-character offset. Page boundaries may differ between the two apps.
-
-**Optional EPUB alignment.** To match words instead of estimating the page
-from the listening percentage, run this once with the same EPUB on the server,
-using its `DATABASE_PATH` and `TOKEN_ENC_KEY` environment settings.
-
-```sh
-node dist/elevenreader-map.js USERNAME BOOK.epub [DOCUMENT]
-```
-
-If several books are matched, the command lists their document IDs. It compares
-the local EPUB with ElevenReader's processed text without uploading the file
-or changing progress. The saved map contains only paths, offsets, document ID
-and length. If the map cannot locate a position, sync falls back to the
-percentage. Reimport it if you change editions.
-
-For numbered chapter openings, run
-`node dist/elevenreader-map.js --chapter-code BOOK.epub` where the EPUB is stored.
-Use the resulting `chapters:…` code instead of the filename on the server.
-Keep it private. It contains short fingerprints of chapter openings and paragraph
-numbers. This import never replaces a full word map.
-
-Protocol references for this independent implementation are
-[MIt9/mcp-elevenreader](https://github.com/MIt9/mcp-elevenreader/blob/38a5c5e074e4b6da6f3e852c6c45d572b6ea6c40/src/mcp_elevenreader/server.py)
-(Firebase, collection paging, read details and completion) and
-[gastonmorixe/elevenlabs-reader-cli](https://github.com/gastonmorixe/elevenlabs-reader-cli/blob/3f830fde90d3d108c4cb653edfe091c05b10a4e0/elevenlabs_tts_client.py)
-(position PATCH with `marked_as_unread`). These private endpoints may change.
+The unofficial ElevenReader connector accepts a Firebase refresh token.
+See the [ElevenReader guide](ELEVENREADER.md) for the credential body, book matching,
+position reconciliation, EPUB alignment and provider limitations.
 
 #### PUT /api/v1/connectors/{id}/options
 

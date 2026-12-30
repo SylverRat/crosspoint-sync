@@ -20,7 +20,7 @@ import { nextChangeSeq, progressOrder } from '../models/changes.js';
 import { reconcileCrossPaperClippings } from '../models/crosspaper-attribution.js';
 import { FINISHED_AT } from '../models/activity.js';
 import { fanOutHighlight, fanOutProgress, highlightFromRow, type ClippingHighlightRow } from '../connectors/fanout.js';
-import { mappedAhead } from '../connectors/elevenreader-map.js';
+import { readerRewindDecision, acceptsLowerReaderFraction } from '../connectors/elevenreader-progress.js';
 import { documentMeta, latestProgress, seedSidecarMatches } from '../connectors/store.js';
 import { scheduleMicroblogClippings } from '../connectors/microblog-clippings.js';
 import { getConnector } from '../connectors/registry.js';
@@ -433,33 +433,10 @@ export function writeDeviceProgress(db: DB, record: ProgressUpsert): { document:
   const clientDocument = record.document;
   record.document = adoptFilenameTwin(db, record.userId, clientDocument, record.metadata?.filename ?? null, record.updatedAt);
   const current = latestProgress(db, record.userId, record.document);
-  const paired = current && db.prepare(`SELECT 1 FROM connector_matches m
-    JOIN connector_accounts a USING(user_id,connector_id) WHERE m.user_id=? AND m.document=?
-    AND m.connector_id='elevenreader' AND m.external_id IS NOT NULL
-    AND json_valid(m.snapshot) AND json_type(m.snapshot,'$.device')='text'
-    AND a.enabled=1 AND a.status='ok'`).get(record.userId, record.document);
-  if (paired && current && record.updatedAt < current.updated_at && current.device_id === record.deviceId)
-    return { document: clientDocument, stored: false };
-  const previous = paired && current?.device_id === 'elevenreader' && db.prepare(`SELECT percentage, progress FROM progress
-    WHERE user_id=? AND document=? AND device_id=?`).get(record.userId, record.document, record.deviceId);
-  if (previous && previous.percentage === record.percentage && String(previous.progress).replace(/\[1\]/g, '') === record.progress.replace(/\[1\]/g, '') &&
-      (current!.percentage !== record.percentage || current!.progress !== record.progress)) return { document: clientDocument, stored: false };
-  const rewind = paired && current && record.updatedAt >= current.updated_at &&
-    (current.device_id === record.deviceId || (previous && record.percentage < current.percentage &&
-      (compareXPointers(record.progress, current.progress) ?? (record.progress === previous.progress ? 0 : 1)) <= 0));
-  if (current && !rewind && isBehind(record, current) && !isReread(current, record.deviceId)) {
-    return { document: clientDocument, stored: false };
-  }
-  if (current && !rewind && record.percentage < current.percentage && !isReread(current, record.deviceId)) {
-    // When arrival order breaks a tie, a lower fraction needs proof of a later paragraph.
-    const listening = current.device_id === 'elevenreader';
-    const tied = record.updatedAt === current.updated_at && current.device_id !== record.deviceId &&
-      db.prepare("SELECT 1 FROM progress WHERE user_id = ? AND document = ? AND device_id = 'elevenreader' AND updated_at = ?")
-        .get(record.userId, record.document, record.updatedAt);
-    const later = listening
-      ? mappedAhead({ db, userId: record.userId, document: record.document }, current, record.progress)
-      : (compareXPointers(record.progress, current.progress) ?? 0) > 0;
-    if ((listening || tied) && (record.percentage === 0 || !later)) {
+  if (current) {
+    const decision = readerRewindDecision(db, record, current);
+    if (decision === 'reject' || (decision !== 'rewind' && !isReread(current, record.deviceId) &&
+        (isBehind(record, current) || !acceptsLowerReaderFraction(db, record, current)))) {
       return { document: clientDocument, stored: false };
     }
   }

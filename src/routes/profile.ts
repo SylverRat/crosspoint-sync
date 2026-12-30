@@ -8,6 +8,7 @@ import { readingActivity } from '../models/activity.js';
 import { fontFaces } from './web.js';
 import { isLibraryCoverPath } from '../models/library.js';
 import { excludedCrossPaperDocuments } from '../models/crosspaper-counts.js';
+import { latestDevice } from '../models/changes.js';
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
@@ -103,16 +104,17 @@ export function publicProfileRoutes(db: DB, basePath: string): Hono<AppEnv> {
 
     const { summary: stats } = accountStats(db, user.id);
 
-    // Newest progress per book (SQLite returns the MAX row's other columns), status as in GET /progress.
+    // Canonical progress per book, with the same ordering and status as GET /progress.
     const books = db
       .prepare(
-        `SELECT p.document, d.title, d.author, d.filename, d.cover_url, p.percentage, p.at,
+        `SELECT p.document, d.title, d.author, d.filename, d.cover_url, p.percentage, p.updated_at AS at,
                 COALESCE(d.status, CASE WHEN p.percentage >= 0.98 OR ${completedBookStatsSql('p.user_id', 'p.document')}
                   THEN 'finished' ELSE 'reading' END) AS status
-         FROM (SELECT user_id, document, percentage, MAX(updated_at) AS at FROM progress WHERE user_id = ? GROUP BY document) p
+         FROM progress p
          LEFT JOIN documents d ON d.user_id = p.user_id AND d.document = p.document
-         WHERE d.title IS NOT NULL OR d.filename IS NOT NULL
-         ORDER BY COALESCE(d.finished_date, d.status_at, p.at) DESC`
+         WHERE p.user_id = ? AND p.device_id = (${latestDevice})
+           AND (d.title IS NOT NULL OR d.filename IS NOT NULL)
+         ORDER BY COALESCE(d.finished_date, d.status_at, p.updated_at) DESC`
       )
       .all(user.id) as unknown as ProfileBook[];
     const reading = books.filter((b) => b.status === 'reading');

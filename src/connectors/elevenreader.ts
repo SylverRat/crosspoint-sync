@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { compareXPointers } from '../models/xpointer.js';
 import { readCapped } from '../models/library.js';
-import { readingMap, wordOffset, wordAt, mappedProgress } from './elevenreader-map.js';
+import { readingMap, wordOffset, wordAt, mappedProgress, type ReadingMap } from './elevenreader-map.js';
 import { decryptCredential, getAccount, getMatch, latestProgress } from './store.js';
 import { extractTitleAuthor, normalizeAuthor, normalizeText } from './matching.js';
 import {
@@ -157,6 +157,11 @@ const observed = new WeakMap<InboundChange, { remote: Listening; saved: string |
 const readerKey = (p: { percentage: number; progress: string }) =>
   fingerprint(JSON.stringify([p.percentage, p.progress.replace(/\[1\]/g, '')]));
 
+function stillLinked(ctx: ConnectorContext, cred: SavableCredential): boolean {
+  const account = getAccount(ctx.db, ctx.userId, 'elevenreader');
+  return !!account?.enabled && account.status === 'ok' && decryptCredential(account).token === cred.token;
+}
+
 function snapshot(ctx: ConnectorContext | undefined, id: string) {
   if (!ctx?.document) return null;
   const row = getMatch(ctx.db, ctx.userId, 'elevenreader', ctx.document);
@@ -181,10 +186,9 @@ function remember(ctx: ConnectorContext | undefined, id: string, remote: Listeni
     .run(JSON.stringify(value), ctx.userId, ctx.document, id, saved);
 }
 
-function targetOffset(ctx: ConnectorContext | undefined, id: string, remote: Listening, pct: number,
+function targetOffset(map: ReadingMap | undefined, remote: Listening, pct: number,
   progress: string | undefined, listening = false) {
-  const map = !listening && pct > 0 && pct < 1 ? readingMap(ctx, id, remote.length) : undefined;
-  return (map ? wordOffset(map, progress) : undefined) ??
+  return (map && !listening && pct > 0 && pct < 1 ? wordOffset(map, progress) : undefined) ??
     (pct === 1 ? remote.length : Math.min(remote.length - 1, Math.floor(pct * remote.length + 1e-8)));
 }
 
@@ -236,16 +240,15 @@ export const elevenReaderConnector: Connector = {
     const { offset, length } = remote;
     const local = ctx?.document ? latestProgress(ctx.db, ctx.userId, ctx.document) : null;
     const prior = checkpoint(saved, length);
-    const mapped = offset < length && ctx?.document ? mappedProgress(ctx, id, offset, length) : undefined;
+    const map = readingMap(ctx, id, length);
+    const mapped = offset < length ? mappedProgress(map, offset, local) : undefined;
     const readerMoved = local && prior && readerKey(local) !== prior.reader;
     const confirmed = !!(local && prior && !readerMoved && offset !== prior.offset);
-    const target = local && targetOffset(ctx, id, remote, local.percentage, local.progress, local.device_id === 'elevenreader');
-    const map = readingMap(ctx, id, length);
-    const sameWord = local && map && local.device_id !== 'elevenreader' &&
-      wordAt(map, offset)?.offset === wordOffset(map, local.progress) && wordOffset(map, local.progress) !== undefined;
+    const target = local && targetOffset(map, remote, local.percentage, local.progress, local.device_id === 'elevenreader');
+    const localWord = map && local && local.device_id !== 'elevenreader' ? wordOffset(map, local.progress) : undefined;
+    const sameWord = map && localWord !== undefined && wordAt(map, offset)?.offset === localWord;
     // Refuse to acknowledge a different account after an in-flight request.
-    const account = ctx && getAccount(ctx.db, ctx.userId, 'elevenreader');
-    if (ctx && (!account?.enabled || account.status !== 'ok' || decryptCredential(account).token !== cred.token)) return null;
+    if (ctx && !stillLinked(ctx, cred)) return null;
     if (local && (offset === target || sameWord) && mapped?.further !== true) {
       remember(ctx, id, remote, local, saved);
       return null;
@@ -283,10 +286,8 @@ export const elevenReaderConnector: Connector = {
     const manual = ev.kind === 'finished' && pct === 1 && ev.progress === undefined;
     // A user may unlink or select a different upload while the GET is in flight.
     if (ctx) {
-      const account = getAccount(ctx.db, ctx.userId, 'elevenreader');
       const linked = getMatch(ctx.db, ctx.userId, 'elevenreader', ev.document);
-      if (!account?.enabled || account.status !== 'ok' || decryptCredential(account).token !== cred.token ||
-          linked?.external_id !== id) {
+      if (!stillLinked(ctx, cred) || linked?.external_id !== id) {
         throw new ConnectorOperationError('ElevenReader link or book changed. Retry sync.', true);
       }
       current = latestProgress(ctx.db, ctx.userId, ev.document);
@@ -304,11 +305,11 @@ export const elevenReaderConnector: Connector = {
       if (snapshot(context, id) !== saved) throw new ConnectorOperationError('Position changed. Retry sync.', true);
     }
     const { length, offset } = remote;
-    const target = targetOffset(context, id, remote, pct, ev.progress, current?.device_id === 'elevenreader');
+    const mapped = readingMap(context, id, length);
+    const target = targetOffset(mapped, remote, pct, ev.progress, current?.device_id === 'elevenreader');
     const prior = checkpoint(saved, length);
     const readerMoved = current && prior && readerKey(current) !== prior.reader;
     const order = current && prior ? compareXPointers(current.progress, prior.progress) : null;
-    const mapped = readingMap(context, id, length);
     const exact = mapped && current && wordOffset(mapped, current.progress) !== undefined;
     // A mapped page can open a few characters before the actual listening word.
     if (!manual && current && exact && target === wordAt(mapped, offset)?.offset) {

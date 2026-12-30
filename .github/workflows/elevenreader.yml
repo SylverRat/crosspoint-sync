@@ -35,7 +35,15 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch https://github.com/crosspoint-reader/crosspoint-sync.git main
           upstream=$(git rev-parse FETCH_HEAD)
-          git merge --no-edit "$upstream"
+          if ! git merge --no-edit "$upstream"; then
+            echo "Upstream merge failed; unresolved paths:"
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          git merge-base --is-ancestor "$upstream" HEAD
+          echo "Upstream revision: $upstream"
+          echo "Remaining fork changes:"
+          git diff --stat "$upstream" HEAD
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Check published revision
         id: image

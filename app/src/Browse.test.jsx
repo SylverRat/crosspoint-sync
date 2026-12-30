@@ -7,12 +7,12 @@ vi.hoisted(() => {
 })
 vi.mock('./api.js', () => ({ isApp: true, api: { opdsSources: vi.fn(), setOpds: vi.fn() } }))
 vi.mock('./tabbar.js', () => ({ useNativeBack() {}, useNativeButton() {}, useSheet() {} }))
-vi.mock('./catalogs.js', async (orig) => ({ ...await orig(), loadCatalogs: vi.fn(), feed: vi.fn(), search: vi.fn(), pullCatalogs: vi.fn(async () => null), download: vi.fn(), downloads: vi.fn(), sendBook: vi.fn() }))
+vi.mock('./catalogs.js', async (orig) => ({ ...await orig(), loadCatalogs: vi.fn(), feed: vi.fn(), search: vi.fn(), checkCatalog: vi.fn(), pullCatalogs: vi.fn(async () => null), download: vi.fn(), downloads: vi.fn(), sendBook: vi.fn() }))
 vi.mock('./ReadBook.jsx', () => ({ preloadReader() {}, localEpubs: vi.fn(), ReaderSheet: ({ file }) => <p>Reading {file.name}</p> }))
 import { localEpubs } from './ReadBook.jsx'
 import Browse from './Browse.jsx'
 import { api } from './api.js'
-import { download, downloads, feed as fetchFeed, loadCatalogs, pullCatalogs, search, sendBook } from './catalogs.js'
+import { checkCatalog, download, downloads, feed as fetchFeed, loadCatalogs, pullCatalogs, search, sendBook } from './catalogs.js'
 // Node's experimental storage can shadow jsdom's localStorage.
 vi.stubGlobal('localStorage', new JSDOM('', { url: 'https://app.test' }).window.localStorage)
 const catalogs = [{ id: 'a', name: 'First catalog', url: 'https://first.example/opds' }, { id: 'b', name: 'Second catalog', url: 'https://second.example/opds' }]
@@ -108,18 +108,18 @@ it('keeps successful results while another catalog loads or fails', async () => 
   search.mockImplementation((cat) => cat.id === 'a' ? Promise.resolve(feed([entry('First book')])) : new Promise((_, fail) => { reject = fail }))
   render(<Browse parts={['browse', 'search', 'books']} />)
   expect(await screen.findByRole('button', { name: /First book/ })).toBeTruthy()
-  expect(screen.getByRole('status').textContent).toBe('Searching catalogs…')
+  expect(screen.getByText('Still searching Second catalog…')).toBeTruthy()
   await act(async () => reject(new Error('Connection failed')))
-  expect(screen.getByRole('alert').textContent).toContain('Second catalog: Error: Connection failed')
+  expect(screen.getByRole('alert').textContent).toBe('Second catalog: Connection failed')
   expect(screen.getByRole('button', { name: /First book/ })).toBeTruthy()
-  expect(screen.queryByRole('status')).toBeNull()
+  expect(screen.queryByText('Still searching Second catalog…')).toBeNull()
   expect(screen.queryByText('No matches')).toBeNull()
 })
 
 it('opens search from the icon, on every catalog screen', async () => {
   loadCatalogs.mockReturnValue(catalogs)
   fetchFeed.mockResolvedValue(feed())
-  search.mockResolvedValue(feed())
+  search.mockResolvedValue(feed([entry('First book')]))
   for (const [parts, label, to] of [
     [['browse'], 'Search all catalogs', '#/browse/search/new%20words'],
     [['browse', 'a'], 'Search First catalog', '#/browse/a/s/new%20words'],
@@ -155,6 +155,49 @@ it('shows one empty state after all catalogs return no matches', async () => {
   render(<Browse parts={['browse', 'search', 'nothing']} />)
   expect(await screen.findByText('No matches')).toBeTruthy()
   expect(screen.queryByRole('list', { name: 'Search results' })).toBeNull()
+})
+
+it('holds back a failed catalog until all have answered, then says there are no matches', async () => {
+  loadCatalogs.mockReturnValue(catalogs)
+  let answer
+  search.mockImplementation((cat) => cat.id === 'a'
+    ? Promise.reject('HTTP status client error (404 Not Found) for url (https://first.example/osd.xml)')
+    : new Promise((resolve) => { answer = resolve }))
+  render(<Browse parts={['browse', 'search', 'nothing']} />)
+  await act(async () => {})
+  expect(screen.getByText('Still searching Second catalog…')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => answer(feed()))
+  expect(screen.queryByText('Still searching Second catalog…')).toBeNull()
+  expect(screen.getByText('No matches')).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toBe('First catalog has a problem right now (error 404).')
+})
+
+it('adds late books at the end and searches a failed catalog again', async () => {
+  loadCatalogs.mockReturnValue(catalogs)
+  const answers = {}
+  search.mockImplementation((cat) => new Promise((resolve, reject) => { answers[cat.id] = { resolve, reject } }))
+  const titles = () => screen.getAllByRole('listitem').map((li) => within(li).getByRole('button').textContent)
+  render(<Browse parts={['browse', 'search', 'books']} />)
+  expect(screen.getByText('Searching 2 catalogs…')).toBeTruthy()
+  await act(async () => answers.b.resolve(feed([entry('Second book')])))
+  await act(async () => answers.a.reject(new Error('Connection failed')))
+  search.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(search).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('alert')).toBeNull()
+  await act(async () => answers.a.resolve(feed([entry('First book')])))
+  expect(titles()).toEqual([expect.stringContaining('Second book'), expect.stringContaining('First book')])
+})
+
+it('says when a search in one catalog has no matches', async () => {
+  loadCatalogs.mockReturnValue(catalogs)
+  search.mockResolvedValue(feed([], { navigation: [{ title: 'No records found.', href: 'https://first.example/opds', rel: 'subsection' }] }))
+  render(<Browse parts={['browse', 'a', 's', 'nothing']} />)
+  expect(await screen.findByText('No matches')).toBeTruthy()
+  expect(screen.queryByText('This shelf is empty')).toBeNull()
+  expect(screen.getByRole('searchbox', { name: 'Search First catalog' }).value).toBe('nothing')
+  expect(document.activeElement).toBe(document.body)
 })
 
 it('uses the cover grid for grouped single-catalog searches too', async () => {
@@ -265,9 +308,43 @@ it('turns CrossPoint OPDS on from the Catalogs page and shows the account\'s cat
   expect(api.setOpds).toHaveBeenCalledWith(expect.anything(), true)
 })
 
+it('keeps what changed in the list while a new catalog was being checked', async () => {
+  loadCatalogs.mockReturnValue(catalogs)
+  let answer
+  checkCatalog.mockRejectedValueOnce(new Error("Couldn't reach that catalog.")).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  render(<Browse parts={['browse', 'manage']} />)
+  fireEvent.click(screen.getAllByRole('button', { name: 'Add a catalog' })[0])
+  fireEvent.change(screen.getByPlaceholderText('Catalog address (OPDS)'), { target: { value: 'http://calibre:8083/opds' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Check and save' }))
+  await screen.findByText("Couldn't reach that catalog.") // as the server says it, without "Error:"
+  fireEvent.click(screen.getByRole('button', { name: 'Check and save' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remove First catalog' }))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+  answer({ title: 'Calibre', id: '9' })
+  expect(await screen.findByText('Calibre')).toBeTruthy()
+  expect(JSON.parse(localStorage.getItem('crosspoint-catalogs')).map((c) => [c.id, c.name])).toEqual([['b', 'Second catalog'], ['9', 'Calibre']])
+})
+
+it('saves an edit to the same catalog when the account gave it another id meanwhile', async () => {
+  const list = catalogs.map((c) => ({ ...c, auth: { kind: 'none' } }))
+  loadCatalogs.mockReturnValue(list)
+  api.opdsSources.mockResolvedValue({ enabled: true, sources: [] })
+  let load, answer
+  pullCatalogs.mockReturnValueOnce(new Promise((resolve) => { load = resolve }))
+  checkCatalog.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+  render(<Browse session={{ server: 'https://sync.test', username: 'me' }} parts={['browse', 'manage']} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Edit First catalog' }))
+  fireEvent.change(screen.getByPlaceholderText('Name (optional)'), { target: { value: 'Renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Check and save' }))
+  await act(async () => load(list.map((c, i) => ({ ...c, id: String(100 + i) }))))
+  await act(async () => answer({ title: 'First' }))
+  expect(JSON.parse(localStorage.getItem('crosspoint-catalogs')).map((c) => [c.id, c.name])).toEqual([['100', 'Renamed'], ['101', 'Second catalog']])
+})
+
 it('leaves CrossPoint OPDS out for a guest', () => {
   loadCatalogs.mockReturnValue(catalogs)
   render(<Browse parts={['browse', 'manage']} />)
+  expect(pullCatalogs).toHaveBeenCalledWith(undefined) // forgets who was signed in before
   expect(screen.queryByText('Enable CrossPoint OPDS')).toBeNull()
 })
 

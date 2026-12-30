@@ -1,15 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, Bookmark, BookmarkCheck, CircleMinus, Link, List, MoreHorizontal, Pencil, Quote, RefreshCw, Type, X } from 'lucide-react'
-import { api, cached, isApp } from '../api.js'
+import { api, cached, fileBytes, isApp } from '../api.js'
 import { isIos, isIosApp } from '../shareCard.js'
-import { readImport } from '../importQueue.js'
 import { nativeSheets } from '../nativeSheet.js'
 import { useNativeButton, useSheet } from '../tabbar.js'
 import { openEpub, spine } from './read.js'
 import { readerState, savedPlace } from './position.js'
 import { usePosition } from './usePosition.js'
-import { aimAnchors, boldWordStarts, hideBefore, metrics, pageBox, restore, visiblePlace } from './layout.js'
+import { aimAnchors, boldWordStarts, hideBefore, metrics, pageBox, restore, startShows, visiblePlace } from './layout.js'
 import { covers, onPage, pageEdge, paint, passageBox, passageRange, selectedClip, selectedPassage, wholeSelection } from './clippings.js'
 import { ClippingMenu, NoteSheet, changedNote } from './ClippingMenu.jsx'
 import { itemId, bookmarkSummary, editMark, marks, syncMarks, syncTime } from './annotations.js'
@@ -30,7 +29,7 @@ export default function Reader({ session, file, onClose, onOpen }) {
     const modal = dialog.current
     modal.showModal()
     async function open() {
-      const data = file instanceof File ? await file.arrayBuffer() : file.id ? await (await readImport(file)).arrayBuffer() : await invoke('read_download', { name: file.name })
+      const data = file instanceof File ? await fileBytes(file) : file.id ? await invoke('read_import', { id: file.id }) : await invoke('read_download', { name: file.name })
       const epub = await openEpub(data)
       // Known before the first page is placed: the Duo's spreads start on the right.
       const duo = await invoke('reader_is_duo').catch(() => false)
@@ -56,7 +55,11 @@ const activeItems = key => marks(key).filter(item => !item.deleted)
 const steps = { ArrowLeft: -1, PageUp: -1, ArrowRight: 1, PageDown: 1 }
 
 // Changes with the size of the page or its box.
-const layout = box => [metrics(box).size, box.clientWidth, box.clientHeight].join()
+// Unrounded, since a part of a pixel can wrap a line.
+const layout = box => {
+  const { width, height } = getComputedStyle(box)
+  return [metrics(box).size, width, height].join()
+}
 
 function Pages({ book, close }) {
   const { state, initial, chapters, ends, toc, duo } = book
@@ -125,7 +128,8 @@ function Pages({ book, close }) {
   const title = entry?.label || 'Chapter ' + (index + 1)
   const duoPages = box => duo && getComputedStyle(box).columnCount === '2'
   const currentPlace = (box, chapter) => visiblePlace(box, chapter, index, ends, duoPages(box))
-  const marked = bookmarks.find(b => b.xpath === page.progress)
+  // Two pages can show a bookmark that was added when its page was on the other side, or alone.
+  const marked = bookmarks.find(b => b.xpath === page.progress) ?? bookmarks.find(b => b.xpath === page.left)
   active.current = !panel && !loading && !!current.current && !conflict
   useReadingTime(state, active)
   useEffect(() => { window.dispatchEvent(new Event('reader-active')) }, [panel, loading, conflict])
@@ -161,7 +165,7 @@ function Pages({ book, close }) {
     lastLayout.current = layout(box)
     // A page turn while the text still scrolls is newer than the place that waits for the pause.
     if (moved) drop()
-    const position = currentPlace(box, chapter)
+    const position = { ...currentPlace(box, chapter), start: startShows(box, chapter) }
     // A new layout keeps the place it was laid out for: the top of its page can be before it, and each fold would go further back.
     if (moved || !visible.current) visible.current = position
     if (android) hideBefore(box)
@@ -172,7 +176,8 @@ function Pages({ book, close }) {
       const rect = item.fragment && chapter.fragments.get(item.fragment)?.getClientRects()[0]
       return !rect || (info.paged ? rect.left < right : rect.top < bottom)
     })
-    setPage({ ...info, ...position, entry })
+    const left = duoPages(box) ? visiblePlace(box, chapter, index, ends).progress : position.progress
+    setPage({ ...info, ...position, left, entry })
     // A book new to the library is saved on opening, so it shows in the Library before a page turn.
     if (moved || (!place.current && state.session && state.metadata)) save(position)
   }
@@ -220,10 +225,12 @@ function Pages({ book, close }) {
     let frame, fadeFrame
     const observer = new ResizeObserver(() => {
       if (!current.current?.readable || loading) return
-      // Until the page is placed again, a scroll is the browser's, even if the old size comes back.
-      if (layout(box) !== lastLayout.current) lastLayout.current = ''
       const opening = duoPages(box) && !lastDuoPages.current
       lastDuoPages.current = duoPages(box)
+      // The observer also calls once at the start. The page is in its place then, unless its size changed while the chapter loaded.
+      if (layout(box) === lastLayout.current && box.style.getPropertyValue('--page-height') === box.clientHeight + 'px') return
+      // Until the page is placed again, a scroll is the browser's, even if the old size comes back.
+      lastLayout.current = ''
       if (opening) box.style.opacity = '0'
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
@@ -355,8 +362,7 @@ function Pages({ book, close }) {
       stop()
       const at = ios && reached()
       turned = at?.word ?? true // once, until the selection leaves the end of the page
-      const { size } = metrics(view.current)
-      place = view.current.scrollLeft = (Math.round(place / size) + (back ? -1 : 1)) * size
+      place = view.current.scrollLeft = turnedOffset(view.current, place, back ? -1 : 1)
       if (!at) return
       // iOS measures a drag from the height of the selection's other end, so it goes on from the edge of this page.
       const { startContainer, startOffset, endContainer, endOffset } = wholeSelection(carried.current)
@@ -453,12 +459,21 @@ function Pages({ book, close }) {
     setPanel('')
   }
 
+  // Where a page turn from the scroll position `from` leads. An unfolded Duo can show any two neighbouring pages, since the
+  // passage being read opens on the right, so there the turn counts from the page on the left. The column before page 1 is empty.
+  function turnedOffset(box, from, direction) {
+    const { size } = metrics(box)
+    const step = duoPages(box) ? size / 2 : size
+    const to = Math.round(from / step) * step + direction * size
+    return step < size && to < 0 ? from : to
+  }
+
   function turn(direction, keyboard = false) {
     if (panel || menu || tapped || noting || loading || document.hidden || conflict || window.getSelection()?.isCollapsed === false) return
     if (!keyboard) setControls(false)
     const box = view.current
     const { paged, offset, size } = metrics(box)
-    if (paged) box.scrollLeft = (Math.round(offset / size) + direction) * size
+    if (paged) box.scrollLeft = turnedOffset(box, offset, direction)
     else box.scrollTop += direction * Math.max(1, size - prefs.size * 2)
     // Pulled past the end of a chapter, iOS reports an offset out of range. The way back from there is no page turn.
     if ((metrics(box).offset - offset) * direction > 1) return updatePage(true)
@@ -502,14 +517,27 @@ function Pages({ book, close }) {
     return () => { window.removeEventListener('reader-key', key); window.removeEventListener('keydown', key) }
   })
 
+  // Anywhere, since the browser can give the text a tap that began beside it.
+  useEffect(() => {
+    const down = () => {
+      touch.current = null // a mouse has no touchstart to replace the last touch
+      dismissing.current = !window.getSelection().isCollapsed
+    }
+    document.addEventListener('pointerdown', down)
+    return () => document.removeEventListener('pointerdown', down)
+  }, [])
+
   function tap(e) {
+    if (e.target.closest('button')) return // for TalkBack, it turns the page itself
     const link = e.target.closest('a')
     if (link) { e.preventDefault(); return go(current.current.links[link.dataset.link]) }
     if (!window.getSelection().isCollapsed || touch.current?.swiped || dismissing.current) return
-    const hit = painted.current.find(([, range]) => covers(range, e.clientX, e.clientY))
-    if (hit) {
+    // Beside the page lies the text of the next one, cut off.
+    const hit = view.current.contains(e.target) && painted.current.find(([, range]) => covers(range, e.clientX, e.clientY))
+    const box = hit && passageBox(hit[1], view.current)
+    if (box) {
       setClipped('')
-      return setOpenClip({ id: hit[0].id, box: passageBox(hit[1], view.current) })
+      return setOpenClip({ id: hit[0].id, box })
     }
     const rect = pageBox(view.current)
     const x = (e.clientX - rect.left) / rect.width
@@ -706,7 +734,14 @@ function Pages({ book, close }) {
       </div>}
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
       {loading && <p role="status" className="absolute top-1/2 self-center">Loading chapter…</p>}
-      <div className="reader-page-holder flex min-h-0 flex-1" style={{ paddingInline: prefs.margin, paddingBottom: 4 }}>
+      {/* Taps and swipes count in the margins too; reader.css makes them reach the sides of a wide window. */}
+      <div className="reader-page-holder flex min-h-0 flex-1" style={{ paddingInline: prefs.margin, paddingBottom: 4 }}
+        onClick={tap}
+        onTouchStart={e => {
+          const { offset, extent, size } = metrics(view.current)
+          // early: the touch began before the chapter was there, so it turns no page in it.
+          touch.current = { early: loading, x: e.touches[0].clientX, y: e.touches[0].clientY, top: offset <= 0, bottom: offset + size >= extent - 1 }
+        }} onTouchEnd={swipe}>
         {/* Only for TalkBack, where a swipe goes to the next paragraph instead of turning the page. */}
         {android && <button className="sr-only" onClick={() => turnTo(-1)}>Previous page</button>}
         <article ref={view} tabIndex={0} aria-label="Book text" lang={book.language || undefined} style={typography(prefs)}
@@ -729,7 +764,7 @@ function Pages({ book, close }) {
               return
             }
             // Continuous scroll saves once the scrolling pauses, not on every frame.
-            const place = moved() && currentPlace(box, current.current)
+            const place = moved() && { ...currentPlace(box, current.current), start: startShows(box, current.current) }
             const finish = () => {
               if (!steady()) return saveScrolled()
               // The text can have moved on since the last event.
@@ -738,16 +773,6 @@ function Pages({ book, close }) {
             }
             scrolling.current = { finish, timer: setTimeout(finish, 200), place }
           }}
-          onPointerDown={() => {
-            touch.current = null // a mouse has no touchstart to replace the last touch
-            dismissing.current = !window.getSelection().isCollapsed
-          }}
-          onClick={tap}
-          onTouchStart={e => {
-            const { offset, extent, size } = metrics(view.current)
-            // early: the touch began before the chapter was there, so it turns no page in it.
-            touch.current = { early: loading, x: e.touches[0].clientX, y: e.touches[0].clientY, top: offset <= 0, bottom: offset + size >= extent - 1 }
-          }} onTouchEnd={swipe}
           className={`reader-text min-w-0 flex-1 ${prefs.continuous ? 'overflow-y-auto' : 'paged'}`} />
         {android && <button className="sr-only" onClick={() => turnTo(1)}>Next page</button>}
       </div>

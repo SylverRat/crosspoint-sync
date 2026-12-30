@@ -293,6 +293,73 @@ test('puts the current Duo passage on the right after opening in landscape', asy
   await context.close()
 })
 
+// The page on the left of a two-page spread, counted from 0.
+const leftPage = book => book.evaluate(el => {
+  const { width, columnGap } = getComputedStyle(el)
+  return Math.round(el.scrollLeft / ((parseFloat(width) + parseFloat(columnGap)) / 2))
+})
+
+// The page being read opens on the right, so page 4 leaves the two pages between two whole spreads.
+for (const [height, last] of [[600, 10], [669, 9]]) for (const [start, first] of [[3, 2], [4, 3]]) {
+  test(`turns to the next two pages after a Duo is unfolded on page ${start} of ${last}`, async ({ browser }) => {
+    const { context, page, book } = await openDuo(browser)
+    await openChapter(page)
+    for (let i = 1; i < start; i++) await tap(book)
+    await resize(page, { width: 941, height })
+    await expect.poll(() => leftPage(book)).toBe(first)
+    await tap(book, true)
+    const pages = Math.ceil((last + 1 - first % 2) / 2) // the empty column before page 1 is only there from an even one
+    const turn = async (key, left) => {
+      await page.keyboard.press(key)
+      await expect.poll(() => leftPage(book)).toBe(left)
+      await expect(page.getByText(`${Math.floor(left / 2) + 1} / ${pages}`)).toBeVisible()
+    }
+    let left = first
+    while (left + 2 <= last) await turn('ArrowRight', left += 2)
+    await turn('ArrowRight', left)
+    await expect.poll(async () => (await guestPlace(page)).percentage).toBe(1)
+    while (left - 2 >= 0) await turn('ArrowLeft', left -= 2)
+    await page.keyboard.press('ArrowLeft')
+    await expect(book.getByRole('heading', { name: 'Chapter one' })).toHaveCount(0)
+    await context.close()
+  })
+}
+
+test('shows a bookmark on either page of an unfolded Duo', async ({ browser }) => {
+  const { context, page, book } = await openDuo(browser)
+  await openChapter(page)
+  await settled(page) // a key pressed right away is lost
+  for (let i = 1; i < 4; i++) await page.keyboard.press('ArrowRight')
+  await resize(page, { width: 941, height: 600 })
+  await expect.poll(() => leftPage(book)).toBe(3)
+  await page.getByRole('button', { name: 'Add bookmark' }).click() // on page 4, on the right
+  await openChapter(page)
+  await settled(page) // a key pressed right away is lost
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => leftPage(book)).toBe(2)
+  await expect(page.getByRole('button', { name: 'Add bookmark' })).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => leftPage(book)).toBe(4)
+  await page.getByRole('button', { name: 'Remove bookmark' }).click()
+  await expect(page.getByRole('button', { name: 'Add bookmark' })).toBeVisible()
+  await context.close()
+})
+
+test('turns two pages from an unfolded Duo while a selection is held at the end', async ({ browser }) => {
+  const { context, page, book } = await openDuo(browser, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+  await openChapter(page)
+  for (let i = 1; i < 4; i++) await tap(book)
+  await resize(page, { width: 941, height: 600 })
+  await expect.poll(() => leftPage(book)).toBe(3)
+  const { x, y, width, height } = await book.boundingBox()
+  await page.mouse.move(x + width - 200, y + 100)
+  await page.mouse.down()
+  await page.mouse.move(x + width - 5, y + height - 10, { steps: 5 })
+  await expect.poll(() => leftPage(book)).toBe(5)
+  await page.mouse.up()
+  await context.close()
+})
+
 test('shows two Duo pages when a book is opened unfolded', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 800 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_3 like Mac OS X)', hasTouch: true })
   const book = await openReader(await context.newPage(), { query: '?duo', prefs: { spread: true } })
@@ -325,7 +392,7 @@ for (const [name, query] of [['text with a font size of 0', '?tiny-marks'], ['in
     await page.setViewportSize({ width: 390, height: 844 })
     const book = await openReader(page, { query, prefs: { continuous } })
     await openChapter(page)
-    // The page is placed once more right after its chapter has loaded.
+    // A moment for anything that still moves the page after its chapter has loaded.
     await page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
     let progress = (await guestPlace(page))?.progress
     for (let i = 0; i < 6; i++) {
@@ -619,6 +686,156 @@ test('closes the open panel first, then the reader, with Android back', async ({
   await expect(reader).toHaveCount(0)
 })
 
+test('turns the page with a tap or swipe in the margin', async ({ page }) => {
+  const book = await openReader(page, { prefs: { margin: 40 } })
+  await openChapter(page)
+  const offset = () => book.evaluate(el => el.scrollLeft)
+  const { width, height } = page.viewportSize()
+  await page.mouse.click(width - 10, height / 2)
+  await expect.poll(offset).toBeGreaterThan(0)
+  const next = await offset()
+  await page.mouse.click(10, height / 2)
+  await expect.poll(offset).toBe(0)
+  await page.evaluate(([x, y]) => {
+    const touch = (type, list, clientX) => document.elementFromPoint(x, y).dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { [list]: [{ clientX, clientY: y }] }))
+    touch('touchstart', 'touches', x)
+    touch('touchend', 'changedTouches', x - 200)
+  }, [width - 10, height / 2])
+  await expect.poll(offset).toBe(next)
+  // Beside the page in a wide window, but not beside its buttons.
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await settled(page)
+  const wide = await offset()
+  await page.mouse.click(1190, 20)
+  await page.evaluate(() => document.documentElement.style.setProperty('--android-top', '28px'))
+  await settled(page)
+  await page.mouse.click(1190, 80)
+  await settled(page)
+  expect(await offset()).toBe(wide)
+  await page.mouse.click(1190, 400)
+  await expect.poll(offset).toBeGreaterThan(wide)
+  await page.mouse.click(10, 400)
+  await expect.poll(offset).toBe(wide)
+})
+
+test('turns the page with a tap in the margin beside a clipping on the next page', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const book = await openReader(page, { prefs: { margin: 40 } })
+  await openChapter(page)
+  await page.keyboard.press('ArrowRight')
+  await settled(page)
+  await book.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const text = [...el.querySelectorAll('p')].find(p => p.getBoundingClientRect().left >= box.left && p.getBoundingClientRect().top > box.top + 100).firstChild
+    window.getSelection().setBaseAndExtent(text, 0, text, 14)
+  })
+  await page.getByRole('button', { name: 'Add clipping' }).click()
+  await expect.poll(async () => (await drawnClippings(page, 'clippings')).length).toBe(1)
+  const [, y] = await middle(book, 'clippings')
+  const second = await book.evaluate(el => el.scrollLeft)
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBe(0)
+  await page.mouse.click(page.viewportSize().width - 20, y)
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBe(second)
+  expect(errors).toEqual([])
+})
+
+test('opens no clipping that is cut off at the edge of the page', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const book = await openReader(page)
+  await openChapter(page)
+  await page.keyboard.press('ArrowRight')
+  await settled(page)
+  await book.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const text = [...el.querySelectorAll('p')].find(p => p.getBoundingClientRect().left >= box.left && p.getBoundingClientRect().top > box.top + 100).firstChild
+    window.getSelection().setBaseAndExtent(text, 0, text, 14)
+  })
+  await page.getByRole('button', { name: 'Add clipping' }).click()
+  await expect.poll(async () => (await drawnClippings(page, 'clippings')).length).toBe(1)
+  const [, y] = await middle(book, 'clippings')
+  const second = await book.evaluate(el => el.scrollLeft)
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBe(0)
+  await page.mouse.click(await book.evaluate(el => el.getBoundingClientRect().right), y)
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBe(second)
+  // With Continuous scroll, just below the text.
+  await tap(book, true)
+  await page.getByRole('button', { name: 'Appearance' }).click()
+  await page.getByRole('button', { name: /^More options/ }).click()
+  await page.getByRole('switch', { name: 'Continuous scroll' }).click()
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(book).toHaveClass(/overflow-y-auto/)
+  await expect(page.getByText('Loading chapter…')).toBeHidden()
+  const [x] = await book.evaluate(el => {
+    const line = [...CSS.highlights.get('clippings')][0].getBoundingClientRect(), box = el.getBoundingClientRect()
+    el.scrollTop += line.top + line.height / 2 - box.bottom - 2
+    return [line.left + 5]
+  })
+  await settled(page)
+  await page.mouse.click(x, await book.evaluate(el => el.getBoundingClientRect().bottom) + 2)
+  await settled(page)
+  await expect(page.getByRole('button', { name: 'Remove clipping' })).toHaveCount(0)
+  await expect(book).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('turns back with a tap on the very edge of the page beside a clipping on the last one', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const book = await openReader(page)
+  await openChapter(page)
+  // The first line of a paragraph is justified, so it ends where the next page begins.
+  const y = await book.evaluate(el => {
+    const text = [...el.querySelectorAll('p')].find(p => p.textContent.startsWith('Words')).firstChild, line = document.createRange()
+    line.selectNodeContents(text)
+    window.getSelection().setBaseAndExtent(text, 0, text, text.length)
+    const { top, height } = line.getClientRects()[0]
+    return top + height / 2
+  })
+  await page.getByRole('button', { name: 'Add clipping' }).click()
+  await expect.poll(async () => (await drawnClippings(page, 'clippings')).length).toBe(1)
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+  await page.mouse.click(await book.evaluate(el => el.getBoundingClientRect().left), y)
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBe(0)
+  expect(errors).toEqual([])
+})
+
+test('selects to the end of the page when the mouse goes on beside a page in a wide window', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const book = await openReader(page, { prefs: { spread: false } })
+  await openChapter(page)
+  await page.keyboard.press('ArrowRight')
+  await settled(page)
+  const { x, y, width, height } = await book.boundingBox(), offset = await book.evaluate(el => el.scrollLeft)
+  await page.mouse.move(x + width / 2, y + height / 2)
+  await page.mouse.down()
+  await page.mouse.move(x + width - 20, y + height / 2, { steps: 5 })
+  const start = await page.evaluate(() => [getSelection().anchorNode.data, getSelection().anchorOffset])
+  await page.mouse.move(1150, y + height / 2, { steps: 5 })
+  await page.waitForTimeout(100)
+  // From where it began, forward.
+  expect(await page.evaluate(() => {
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection(), drag = document.createRange()
+    drag.setStart(anchorNode, anchorOffset)
+    drag.setEnd(focusNode, focusOffset)
+    return [anchorNode.data, anchorOffset, drag.collapsed]
+  })).toEqual([...start, false])
+  await page.mouse.up()
+  expect(await book.evaluate(el => el.scrollLeft)).toBe(offset)
+  // A click there turns the page only when nothing is selected.
+  await page.mouse.click(1190, y + height / 2)
+  await settled(page)
+  expect(await book.evaluate(el => el.scrollLeft)).toBe(offset)
+  await page.evaluate(() => getSelection().removeAllRanges())
+  await settled(page)
+  await page.mouse.click(1190, y + height / 2)
+  await expect.poll(() => book.evaluate(el => el.scrollLeft)).toBeGreaterThan(offset)
+})
+
 test('turns pages on macOS by tap and swipe despite an old disabled-touch preference', async ({ page }) => {
   const book = await openReader(page, { prefs: { touch: false } })
   await openChapter(page)
@@ -661,7 +878,7 @@ async function openPulled(page) {
   await settled(page)
   return { book, heading: book.getByRole('heading', { name: 'Chapter one' }), cover: book.locator('img[src^="blob:"]').first() }
 }
-// The page is placed once more right after its chapter has loaded.
+// A moment for anything that still moves the page after its chapter has loaded.
 const settled = page => page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
 const loaded = async (page, first) => {
   await expect(first).toBeInViewport()
@@ -683,6 +900,126 @@ test('opens the chapter past the end or start of a continuous scroll when the te
   await page.evaluate(() => bounce(-80, () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))))
   expect(await book.evaluate(el => el.scrollTop)).toBeGreaterThan(400)
   await expect(heading).toBeAttached()
+})
+
+test('scrolls to the very start and end of a chapter with a picture there', async ({ page }) => {
+  const book = await openReader(page, { query: '?edges', prefs: { continuous: true } })
+  const top = () => book.evaluate(el => Math.round(el.scrollTop))
+  const heading = book.getByRole('heading', { name: 'Chapter one' })
+  await openChapter(page)
+  await settled(page)
+  expect(await top()).toBe(0)
+  const { progress } = await guestPlace(page)
+  expect(progress).toContain('/h1')
+  // Too short for the picture and the heading, then high enough again.
+  await resize(page, { width: 844, height: 390 })
+  expect(await top()).toBeGreaterThan(200)
+  await expect(heading).toBeInViewport()
+  await resize(page, { width: 390, height: 844 })
+  expect(await top()).toBe(0)
+  await reopenAt(page, {})
+  await loaded(page, heading)
+  expect(await top()).toBe(0)
+  expect((await guestPlace(page)).progress).toBe(progress)
+  await page.keyboard.press('ArrowLeft')
+  await loaded(page, book.locator('img').last())
+  expect(await book.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1)
+})
+
+test('stays at a second line or picture that is on the first page of a continuous scroll', async ({ page }) => {
+  const book = await openReader(page, { query: '?edges', prefs: { continuous: true } })
+  const top = () => book.evaluate(el => Math.round(el.scrollTop))
+  const scrollTo = async (target, above = 0) => {
+    await target.evaluate((el, above) => { const view = el.closest('article'); view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top - above }, above)
+    await page.waitForTimeout(300) // the place is saved once the scrolling pauses
+  }
+  const stays = async (target, name) => {
+    await scrollTo(target)
+    await expect.poll(async () => (await guestPlace(page))?.progress).toContain(name)
+    const place = await guestPlace(page), at = await top()
+    expect(at).toBeGreaterThan(200)
+    await resize(page, { width: 390, height: 800 })
+    expect(Math.abs(await top() - at)).toBeLessThan(2)
+    await page.reload()
+    await page.getByRole('button', { name: 'Read Book.epub' }).click()
+    await loaded(page, target)
+    expect(Math.abs(await top() - at)).toBeLessThan(2)
+    expect((await guestPlace(page)).progress).toBe(place.progress)
+    await resize(page, { width: 390, height: 844 })
+  }
+  await loaded(page, book.locator('img').first())
+  await stays(book.locator('img').nth(1), 'img')
+  await openChapter(page)
+  await stays(book.getByText('Hello 🌊 world.'), '/p')
+  // A picture that was scrolled away does not come back at another size. One that is partly on the page does.
+  const heading = book.getByRole('heading', { name: 'Chapter one' })
+  await scrollTo(heading)
+  const at = await top()
+  await resize(page, { width: 390, height: 800 })
+  expect(Math.abs(await top() - at)).toBeLessThan(2)
+  await scrollTo(heading, 100)
+  await resize(page, { width: 390, height: 844 })
+  expect(await top()).toBe(0)
+})
+
+test('keeps the space above a picture at the start of a chapter', async ({ page }) => {
+  const book = await openReader(page, { query: '?edges', prefs: { continuous: true } })
+  const top = () => book.evaluate(el => Math.round(el.scrollTop))
+  await loaded(page, book.locator('img').first())
+  expect(await top()).toBe(0)
+  await resize(page, { width: 390, height: 700 })
+  expect(await top()).toBe(0)
+  // A small scroll and back saves the place at the picture.
+  await book.evaluate(el => { el.scrollTop = 30 })
+  await page.waitForTimeout(300)
+  await book.evaluate(el => { el.scrollTop = 0 })
+  await expect.poll(async () => (await guestPlace(page))?.progress).toContain('img')
+  await reopenAt(page, {})
+  await loaded(page, book.locator('img').first())
+  expect(await top()).toBe(0)
+})
+
+test('places the page again when its width changes by part of a pixel', async ({ page }) => {
+  const book = await openReader(page, { prefs: { continuous: true } })
+  await openChapter(page)
+  await settled(page)
+  // The width at which the last word of every paragraph goes to another line.
+  const width = await book.evaluate(el => {
+    const height = width => { el.style.flex = 'none'; el.style.width = width + 'px'; return el.scrollHeight }
+    let low = 250, high = 390
+    const full = height(high)
+    while (high - low > 0.02) { const mid = (low + high) / 2; if (height(mid) === full) high = mid; else low = mid }
+    return high
+  })
+  const set = async width => {
+    await book.evaluate((el, width) => { el.style.width = width + 'px' }, width)
+    await settled(page)
+    await settled(page)
+  }
+  await set(width)
+  const line = book.locator('p').nth(40)
+  const top = () => line.evaluate(el => el.getBoundingClientRect().top - el.closest('article').getBoundingClientRect().top)
+  await line.evaluate(el => { const view = el.closest('article'); view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top })
+  await page.waitForTimeout(300)
+  const rounded = await book.evaluate(el => el.clientWidth), at = await top()
+  await set(width - 0.05)
+  expect(await book.evaluate(el => el.clientWidth)).toBe(rounded)
+  expect(Math.abs(await top() - at)).toBeLessThan(2)
+})
+
+test('keeps the height of the page when it changes while a chapter loads', async ({ page }) => {
+  const book = await openReader(page)
+  await loaded(page, book.locator('img').first())
+  await page.evaluate(() => Object.defineProperty(document.fonts, 'ready', { value: new Promise(done => { window.fontsReady = done }) }))
+  await page.getByRole('button', { name: 'Reading tools' }).click()
+  await page.getByRole('button', { name: 'Contents' }).click()
+  await page.getByRole('button', { name: 'Chapter one' }).click()
+  await expect(book.locator('p').nth(9)).toBeAttached()
+  await resize(page, { width: 844, height: 390 })
+  await page.evaluate(() => window.fontsReady())
+  await expect(page.getByText('Loading chapter…')).toBeHidden()
+  await settled(page)
+  expect(await book.evaluate(el => parseFloat(el.style.getPropertyValue('--page-height')) - el.clientHeight)).toBe(0)
 })
 
 test('opens the next chapter where the browser scrolls further than its rounded heights', async ({ page }) => {
@@ -833,6 +1170,11 @@ test('keeps reader tools reachable by keyboard and dismisses the open menu first
   await reader.getByRole('group', { name: 'Reading tools' }).getByRole('button', { name: 'Bookmarks' }).press('Enter')
   await page.keyboard.press('Escape')
   await expect(tools).toBeFocused()
+})
+
+test('opens a shared book of more than 100 MB', async ({ page }) => {
+  const book = await openReader(page, { query: '?large' })
+  await expect(book.locator('img').first()).toBeVisible()
 })
 
 test('renders EPUB SVG illustrations and right-to-left chapter direction', async ({ page }) => {

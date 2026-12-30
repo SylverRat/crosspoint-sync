@@ -55,8 +55,16 @@ if (location.search === '?loose') {
   zip.file('OPS/text/page.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml"><body>Loose text<section>Section text <span style="display:block">Span text</span>${
     Array.from({ length: 30 }, (_, i) => `<p>Passage ${i + 1}. <em>Words</em> to read. Here is the next sentence in a chapter long enough to read.</p>`).join('')}</section></body></html>`)
 }
+if (location.search === '?large') zip.file('OPS/large.bin', new Uint8Array(101 * 1024 * 1024))
 if (location.search === '?illustration') {
   zip.file('OPS/text/cover.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body><p style="margin:1em 0"><img src="../images/cover.png"/></p></body></html>')
+}
+if (location.search === '?edges') { // space and pictures at the start of the first chapter, a picture at its end, and space and a picture before the second one's heading
+  const picture = height => `<p><img src="../images/cover.png" style="width:100%;height:${height}px"/></p>`
+  zip.file('OPS/text/cover.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>body{padding-top:60px}</style></head><body>${picture(300).repeat(5)}${'<p>Words to read.</p>'.repeat(30)}${picture(1500)}</body></html>`)
+  const text = await zip.file('OPS/text/page.xhtml').async('string')
+  zip.file('OPS/text/page.xhtml', text.replace('</style>', 'body{padding-top:100px}</style>').replace('<h1>', picture(200) + '<h1 id="one">'))
+  zip.file('OPS/toc.ncx', '<ncx><navMap><navPoint><navLabel><text>Chapter one</text></navLabel><content src="text/page.xhtml#one"/></navPoint></navMap></ncx>')
 }
 if (location.search === '?photos') { // 20 MB of pictures in a chapter, and some that cannot be shown
   const png = await zip.file('OPS/images/cover.png').async('uint8array')
@@ -148,4 +156,6 @@ window.__TAURI_INTERNALS__ = {
 }
 // ?session: signed in, with a server that never answers.
 const session = location.search === '?session' ? { server: 'http://127.0.0.1:9', username: 'reader', key: 'k' } : undefined
-createRoot(document.getElementById('root')).render(<ReadBook session={session} file={{ name: 'Book.epub', id: 'test' }} />)
+// ?large: a file made in memory, as a book shared to the app is.
+const file = location.search === '?large' ? new File([data], 'Book.epub') : { name: 'Book.epub', id: 'test' }
+createRoot(document.getElementById('root')).render(<ReadBook session={session} file={file} />)

@@ -44,11 +44,29 @@ or changing progress. The saved map contains only paths, offsets, document ID
 and length. If the map cannot locate a position, sync falls back to the
 percentage. Reimport it if you change editions.
 
-For numbered chapter openings, run
+The import prints matched word starts for the whole EPUB and ElevenReader text,
+and for each EPUB spine item (one XHTML file, not necessarily one chapter).
+Only unique, in-order matches count; chapter aliases are not counted twice.
+The numbers describe alignment coverage, not a measured reading accuracy.
+A low-coverage spine can occur even if the whole-book 60% minimum is met.
+Inspect these reports before relying on a new map for an unfamiliar edition.
+The import still rejects a map that fails the original whole-book threshold.
+Reports contain counts, not book text or chapter titles; they are not saved
+in the mapping or database.
+
+For chapter openings with a direct paragraph heading, run
 `node dist/elevenreader-map.js --chapter-code BOOK.epub` where the EPUB is stored.
 Use the resulting `chapters:…` code instead of the filename on the server.
 Keep it private. It contains short fingerprints of chapter openings and paragraph
-numbers. This import never replaces a full word map.
+numbers. Arabic numerals, uppercase Roman numerals up to 99 (larger with an explicit
+chapter prefix), supported written English,
+German and Hungarian numbers, and titles corroborated by EPUB NAV/NCX
+entries at the opening are recognized. A full EPUB import can also recognize
+a direct `h1`–`h6` heading followed by prose. Nested or ambiguous headings
+and navigation entries pointing further into a file are not guessed.
+The compact `chapters:` format remains unchanged and is limited to direct
+paragraph headings. Its report counts matched openings, not words.
+This import never replaces a full word map.
 
 ## Protocol references
 

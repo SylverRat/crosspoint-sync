@@ -41,35 +41,84 @@ function indexWords(html: string, length: number) {
 }
 
 // A short private import code can travel from a machine that has the EPUB
-// to the Sync host. Only direct, numbered chapter openings are represented.
+// to the Sync host. Its layout remains limited to direct paragraph openings.
 const prefix = (key: string) => createHash('sha256').update(key).digest().subarray(0, 6);
 const basePath = (chapter: number) => canon('/body/DocFragment[' + (chapter + 1) + ']/body');
 
-function opening(body: Element) {
-  const ps = Array.from(body.childNodes).filter(p => p.nodeType === 1 && p.localName === 'p');
-  if (!/^\d{1,4}\.?$/.test(ps[0]?.textContent?.trim() ?? '')) return;
-  const i = ps.findIndex((p, i) => i > 0 && letters(p.textContent ?? '').length > 0);
-  if (i < 1 || i >= 16) return;
-  const key = letters(ps.slice(i, i + 4).map(p => p.textContent).join('')).slice(0, windowSize);
-  if (key.length === windowSize) return { p: i + 1, key };
+type Title = { title: string; fragment: string };
+const titleKey = (s: string) => s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+const roman = /^(?=[MDCLXVI]+$)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+// Unprefixed words like MIX can also be valid large Roman numerals.
+const shortRoman = /^(?=[CLXVI]+$)(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+const english = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)$/;
+const german = /^(eins|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|(?:(?:ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun)und)?(?:zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig))$/;
+const hungarian = /^(egy|kettő|két|három|négy|öt|hat|hét|nyolc|kilenc|tíz|húsz|(?:tizen|huszon)(?:egy|kettő|két|három|négy|öt|hat|hét|nyolc|kilenc))$/;
+
+function chapterHeading(el: Node, titles: Title[]) {
+  const raw = (el.textContent ?? '').normalize('NFKC').trim();
+  const key = titleKey(raw);
+  if (!key || key.length > 120) return false;
+  // A named chapter is accepted only when the navigation really refers to this
+  // opening (not an id further down this spine item).
+  if (titles.some(t => titleKey(t.title) === key &&
+      (!t.fragment || t.fragment === (el as Element).getAttribute('id')))) return true;
+  const prefix = /^(chapter|kapitel|fejezet)\s+/i;
+  const number = raw.replace(prefix, '').replace(/\s+fejezet$/i, '').replace(/\.$/, '');
+  const folded = titleKey(number);
+  return /^\d{1,4}$/.test(number) || (prefix.test(raw) ? roman.test(number.toUpperCase()) : shortRoman.test(number)) ||
+    english.test(folded) || german.test(folded) || hungarian.test(folded);
 }
+
+function opening(body: Element, titles: Title[]) {
+  const elements = Array.from(body.childNodes).filter(p => p.nodeType === 1);
+  const ps = elements.filter(p => p.localName === 'p');
+  let i: number, alias: string, compact: boolean;
+  if (ps[0] && chapterHeading(ps[0], titles)) {
+    i = ps.findIndex((p, i) => i > 0 && letters(p.textContent ?? '').length > 0);
+    alias = '/p';
+    compact = true;
+    if (i < 1 || i >= 16) return;
+  } else {
+    // A semantic heading before the first prose is supported in full maps;
+    // the old compact code cannot encode a heading tag other than /p.
+    const heading = elements.find(p => letters(p.textContent ?? '').length > 0);
+    if (!heading || !/^h[1-6]$/.test(heading.localName ?? '') || !chapterHeading(heading, titles)) return;
+    i = ps.findIndex(p => elements.indexOf(p) > elements.indexOf(heading) && letters(p.textContent ?? '').length > 0);
+    if (i < 0 || i >= 16 || elements.slice(elements.indexOf(heading) + 1, elements.indexOf(ps[i]))
+      .some(p => letters(p.textContent ?? '').length > 0)) return;
+    const siblings = elements.slice(0, elements.indexOf(heading) + 1).filter(p => p.localName === heading.localName).length;
+    alias = '/' + heading.localName + (siblings > 1 ? '[' + siblings + ']' : '');
+    compact = false;
+  }
+  const key = letters(ps.slice(i, i + 4).map(p => p.textContent).join('')).slice(0, windowSize);
+  if (key.length === windowSize) return { p: i + 1, key, alias, compact };
+}
+
+export type AlignmentReport = {
+  kind: 'words' | 'chapters';
+  matched: number;
+  total: number;
+  remoteWords?: number;
+  chapters: { spine: number; matched: number; total: number }[];
+};
+type Report = (report: AlignmentReport) => void;
 
 export async function chapterCode(epub: Buffer) {
   const parts: Buffer[] = [];
-  for await (const { body, index } of epubBodies(epub)) {
-    const start = opening(body);
-    if (!start) continue;
+  for await (const { body, index, titles } of epubBodies(epub)) {
+    const start = opening(body, titles);
+    if (!start?.compact) continue;
     const entry = Buffer.alloc(9);
     entry.writeUInt16BE(index);
     entry[2] = start.p;
     prefix(start.key).copy(entry, 3);
     parts.push(entry);
   }
-  if (parts.length < 3) throw Error('Too few numbered chapters. Import the original EPUB instead.');
+  if (parts.length < 3) throw Error('Too few supported paragraph chapter openings. Import the original EPUB instead.');
   return 'chapters:' + Buffer.concat(parts).toString('base64url');
 }
 
-export function buildChapterMap(code: string, html: string, length: number, document: string): ReadingMap {
+export function buildChapterMap(code: string, html: string, length: number, document: string, report?: Report): ReadingMap {
   // Each nine-byte entry encodes to exactly twelve base64url characters.
   if (!/^chapters:(?:[A-Za-z0-9_-]{12}){3,}$/.test(code)) throw Error('Invalid chapter code.');
   const data = Buffer.from(code.slice('chapters:'.length), 'base64url');
@@ -89,22 +138,26 @@ export function buildChapterMap(code: string, html: string, length: number, docu
   }
   const rows: Row[] = [];
   let previous = -1;
+  const chapters: AlignmentReport['chapters'] = [];
   for (let i = 0; i < data.length; i += 9) {
     const c = hits.get(data.toString('hex', i + 3, i + 9));
+    chapters.push({ spine: data.readUInt16BE(i), total: 1, matched: c !== undefined && c > previous ? 1 : 0 });
     if (c === undefined || c <= previous) continue;
     const path = basePath(data.readUInt16BE(i)) + '/p';
     rows.push([path, [0, c]], [path + '[' + data[i + 2] + ']', [0, c]]);
     previous = c;
   }
+  report?.({ kind: 'chapters', matched: rows.length / 2, total: data.length / 9, chapters });
   if (rows.length / 2 < Math.max(3, data.length / 9 * 0.75)) throw Error('Chapter code does not match this upload.');
   return { document, length, rows };
 }
 
-export async function buildReadingMap(epub: Buffer, html: string, length: number, document: string): Promise<ReadingMap> {
+export async function buildReadingMap(epub: Buffer, html: string, length: number, document: string, report?: Report): Promise<ReadingMap> {
   const { index, count } = indexWords(html, length);
-  const candidates = new Map<number, [string, number, string?] | null>();
+  const candidates = new Map<number, [string, number, number, string?] | null>();
+  const chapters = new Map<number, AlignmentReport['chapters'][number]>();
   let total = 0;
-  for await (const { body, index: chapter } of epubBodies(epub)) {
+  for await (const { body, index: chapter, titles } of epubBodies(epub)) {
     const base = basePath(chapter);
     const starts: [string, number, number][] = [];
     let stream = '';
@@ -130,15 +183,16 @@ export async function buildReadingMap(epub: Buffer, html: string, length: number
     }
     visit(body, base, 0);
     // ElevenReader may omit the number and images that precede the prose.
-    const start = opening(body);
+    const start = opening(body, titles);
     const first = start && index.get(start.key);
-    const p = base + '/p';
+    const prose = start && canon(base + '/p[' + start.p + ']');
     total += starts.length;
+    chapters.set(chapter, { spine: chapter, matched: 0, total: starts.length });
     for (const [path, offset, at] of starts) {
       const c = index.get(stream.slice(at, at + windowSize));
       if (c === undefined || c < 0) continue;
-      const openingPath = start && path.startsWith(p + '[' + start.p + ']/') && c === first ? p : undefined;
-      candidates.set(c, candidates.has(c) ? null : [path, offset, openingPath]);
+      const openingPath = start && path.startsWith(prose + '/') && c === first ? base + start.alias : undefined;
+      candidates.set(c, candidates.has(c) ? null : [path, offset, chapter, openingPath]);
     }
   }
   // An extract in the local front matter can repeat later prose, even if the
@@ -147,15 +201,17 @@ export async function buildReadingMap(epub: Buffer, html: string, length: number
   let last = -1, matched = 0;
   for (const [c, candidate] of candidates) {
     if (!candidate || c <= last) continue;
-    const [path, offset, openingPath] = candidate;
+    const [path, offset, chapter, openingPath] = candidate;
     if (openingPath && !rows.at(-1)?.[0].startsWith(openingPath + '/')) {
       rows.push([openingPath, [0, c]]);
     }
     if (rows.at(-1)?.[0] !== path) rows.push([path, []]);
     rows.at(-1)![1].push(offset, c);
     matched++;
+    chapters.get(chapter)!.matched++;
     last = c;
   }
+  report?.({ kind: 'words', matched, total, remoteWords: count, chapters: [...chapters.values()] });
   if (matched < 8 || matched < Math.max(count, total) * 0.6) {
     throw Error('Too little matching text. Check that the EPUB and ElevenReader upload are the same edition.');
   }

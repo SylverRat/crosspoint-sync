@@ -4,9 +4,21 @@ import { DatabaseSync } from 'node:sqlite';
 import { fetchTransport } from './connectors/registry.js';
 import { decryptCredential, getAccount, getMatch, stillLinkedAs } from './connectors/store.js';
 import { mappingSource } from './connectors/elevenreader.js';
-import { buildChapterMap, buildReadingMap, chapterCode, hasWordMap } from './connectors/elevenreader-map.js';
+import { buildChapterMap, buildReadingMap, chapterCode, hasWordMap, type AlignmentReport } from './connectors/elevenreader-map.js';
 import { MAX_ARCHIVE, saveEpubMap } from './connectors/bookfusion-epub.js';
 import { withTransaction } from './db/db.js';
+
+function reportAlignment(report: AlignmentReport) {
+  const ratio = (matched: number, total: number) => total ? (100 * matched / total).toFixed(1) + '%' : 'n/a';
+  const unit = report.kind === 'words' ? 'word starts' : 'chapter openings';
+  console.log(`Matched ${unit}: ${report.matched}/${report.total} (${ratio(report.matched, report.total)})`);
+  if (report.remoteWords !== undefined) {
+    console.log(`ElevenReader word starts: ${report.matched}/${report.remoteWords} (${ratio(report.matched, report.remoteWords)})`);
+  }
+  for (const { spine, matched, total } of report.chapters) {
+    console.log(`Spine ${spine + 1}: ${matched}/${total} (${ratio(matched, total)})`);
+  }
+}
 
 async function main(db: DatabaseSync) {
   const [, , username, file, doc] = process.argv;
@@ -25,8 +37,8 @@ async function main(db: DatabaseSync) {
   if (!account?.enabled || account.status !== 'ok') throw Error('Link ElevenReader first.');
   const epub = file.startsWith('chapters:') ? null : readBook(file);
   const { length, html } = await mappingSource(decryptCredential(account, db), fetchTransport, externalId);
-  const map = epub ? await buildReadingMap(epub, html, length, document)
-    : buildChapterMap(file, html, length, document);
+  const map = epub ? await buildReadingMap(epub, html, length, document, reportAlignment)
+    : buildChapterMap(file, html, length, document, reportAlignment);
   const bytes = Buffer.from(JSON.stringify(map));
   withTransaction(db, () => {
     if (!stillLinkedAs(db, account) || getMatch(db, userId, 'elevenreader', document)?.external_id !== externalId) {

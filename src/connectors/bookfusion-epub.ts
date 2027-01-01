@@ -285,19 +285,65 @@ function spineFiles(book: TextEpub) {
       return href && posix.join(posix.dirname(opfPath), decodeURIComponent(href.split('#')[0]));
     } catch { return null; } // a malformed path only matters for its own chapter
   });
-  return { opf, spine, spineItems, paths, read };
+  return { opf, opfPath, spine, spineItems, paths, read };
+}
+
+/** Optional EPUB 3 NAV / EPUB 2 NCX labels. A broken TOC never prevents reading the spine. */
+function navigation(book: TextEpub, opf: Element, opfPath: string, spine: Element) {
+  const titles = new Map<string, { title: string; fragment: string }[]>();
+  const items = elements(child(opf, 'manifest'));
+  const resolve = (base: string, href: string) => {
+    const [file, fragment = ''] = href.split('#', 2);
+    if (!file || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(file)) return;
+    return { path: posix.join(posix.dirname(base), decodeURIComponent(file)), fragment: decodeURIComponent(fragment) };
+  };
+  const entry = (base: string, href: string, title: string) => {
+    try {
+      const target = resolve(base, href);
+      if (!target || !title.trim()) return;
+      const list = titles.get(target.path) ?? [];
+      list.push({ title: title.trim(), fragment: target.fragment });
+      titles.set(target.path, list);
+    } catch { /* malformed link */ }
+  };
+  const parse = (item: Element | undefined, use: (root: Element, path: string) => void) => {
+    try {
+      const target = item && resolve(opfPath, item.getAttribute('href') ?? '');
+      const data = target && book.get(target.path);
+      if (target && data) use(xml(data), target.path);
+    } catch { /* optional navigation */ }
+  };
+  parse(items.find(e => (e.getAttribute('properties') ?? '').split(/\s+/).includes('nav')), (root, path) => {
+    const navs = Array.from(root.getElementsByTagNameNS('*', 'nav'));
+    const toc = navs.find(e => (e.getAttributeNS('http://www.idpf.org/2007/ops', 'type') ?? e.getAttribute('epub:type') ?? '').split(/\s+/).includes('toc'));
+    for (const a of Array.from(toc?.getElementsByTagNameNS('*', 'a') ?? [])) {
+      entry(path, a.getAttribute('href') ?? '', a.textContent ?? '');
+    }
+  });
+  if (!titles.size) parse(items.find(e => e.getAttribute('id') === spine.getAttribute('toc')) ??
+    items.find(e => e.getAttribute('media-type') === 'application/x-dtbncx+xml'), (root, path) => {
+    for (const point of Array.from(root.getElementsByTagNameNS('*', 'navPoint'))) {
+      const kids = elements(point);
+      const label = kids.find(e => e.localName === 'navLabel');
+      const content = kids.find(e => e.localName === 'content');
+      entry(path, content?.getAttribute('src') ?? '', label?.textContent ?? '');
+    }
+  });
+  return titles;
 }
 
 /** Iterate the source XHTML once, keeping the original DocFragment numbers. */
 export async function* epubBodies(bytes: Buffer) {
-  const { paths, read } = spineFiles(await textEntries(bytes, MAX_CACHE));
+  const book = await textEntries(bytes, MAX_CACHE);
+  const { paths, read, opf, opfPath, spine } = spineFiles(book);
+  const titles = navigation(book, opf, opfPath, spine);
   let remaining = MAX_CACHE;
   for (const [index, path] of paths.entries()) {
     if (!path || !/\.x?html?$/i.test(path)) continue;
     const data = read(path);
     remaining -= data.length;
     if (remaining < 0) invalid('EPUB spine too large');
-    yield { index, body: child(xml(data, true), 'body') };
+    yield { index, body: child(xml(data, true), 'body'), titles: titles.get(path) ?? [] };
   }
 }
 

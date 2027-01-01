@@ -25,6 +25,7 @@ import { readerRewindDecision, acceptsLowerReaderFraction } from '../connectors/
 import { documentMeta, latestProgress, seedSidecarMatches } from '../connectors/store.js';
 import { scheduleMicroblogClippings } from '../connectors/microblog-clippings.js';
 import { getConnector } from '../connectors/registry.js';
+import { MIRROR_DEVICE_ID, mirrorOrigin } from '../connectors/kosync.js';
 
 export const USERNAME_RE = /^[A-Za-z0-9._@+-]{1,64}$/;
 
@@ -441,6 +442,11 @@ export function writeDeviceProgress(db: DB, record: ProgressUpsert): { document:
       return { document: clientDocument, stored: false };
     }
   }
+  // A mirror sending the place we already have is our own push coming back from an account
+  // that mirrors to us too: storing it would send it out again, forever.
+  if (current && record.deviceId === MIRROR_DEVICE_ID && current.progress === record.progress) {
+    return { document: clientDocument, stored: false };
+  }
   upsertProgress(db, record);
   // Harvest this real device position as a (percentage -> position) sample so
   // fan-in can later replay a real position for a percentage-only update.
@@ -541,6 +547,9 @@ export function kosyncRoutes(db: DB, config: Config, refreshProgress: ProgressRe
   app.get('/users/auth', auth, (c) => c.json({ authorized: 'OK' }));
 
   app.put('/syncs/progress', auth, async (c) => {
+    // An account that mirrors to itself: its own push tells us nothing, and storing it would
+    // send it out again, forever, with an older queued place moving the book back and forth.
+    if (c.req.header('x-crosspoint-origin') === mirrorOrigin(c.get('user').id)) return c.json({});
     let body: unknown;
     try {
       body = await c.req.json();
